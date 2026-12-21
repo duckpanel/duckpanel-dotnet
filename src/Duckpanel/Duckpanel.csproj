@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <PackageId>Duckpanel</PackageId>
+    <Version>0.1.0</Version>
+    <Description>Duckpanel analytics and error reporting for .NET and Unity.</Description>
+    <Authors>duckpanel</Authors>
+    <Copyright>duckpanel</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageProjectUrl>https://github.com/duckpanel/duckpanel-dotnet</PackageProjectUrl>
+    <RepositoryUrl>$(PackageProjectUrl)</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>duckpanel;analytics;error-reporting;unity</PackageTags>
+    <PackageReleaseNotes>$(PackageProjectUrl)/blob/main/CHANGELOG.md</PackageReleaseNotes>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <InternalsVisibleTo Include="Duckpanel.Tests" />
+    <InternalsVisibleTo Include="Duckpanel.Unity" />
+    <InternalsVisibleTo Include="Duckpanel.Unity.Tests" />
+    <InternalsVisibleTo Include="Duckpanel.ConformanceAdapter" />
+  </ItemGroup>
+</Project>

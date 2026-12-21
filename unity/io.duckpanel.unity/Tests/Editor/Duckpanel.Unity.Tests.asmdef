@@ -1,0 +1,8 @@
+{
+  "name": "Duckpanel.Unity.Tests",
+  "references": ["Duckpanel.Unity", "UnityEngine.TestRunner", "UnityEditor.TestRunner"],
+  "overrideReferences": true,
+  "precompiledReferences": ["nunit.framework.dll", "Duckpanel.dll"],
+  "defineConstraints": ["UNITY_INCLUDE_TESTS"],
+  "includePlatforms": ["Editor"]
+}

@@ -1,0 +1,7 @@
+{
+  "dependencies": {
+    "io.duckpanel.unity": "file:../../io.duckpanel.unity",
+    "com.unity.test-framework": "1.9.0"
+  },
+  "testables": ["io.duckpanel.unity"]
+}

@@ -1,0 +1,15 @@
+.cache/
+.DS_Store
+progress.md
+PREFERENCES.md
+bin/
+obj/
+unity/TestProject/*
+!unity/TestProject/Packages/
+unity/TestProject/Packages/*
+!unity/TestProject/Packages/manifest.json
+!unity/TestProject/ProjectSettings/
+unity/TestProject/ProjectSettings/*
+!unity/TestProject/ProjectSettings/ProjectVersion.txt
+unity/io.duckpanel.unity/Plugins/Duckpanel.dll
+/dist/

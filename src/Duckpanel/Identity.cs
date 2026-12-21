@@ -1,0 +1,168 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Duckpanel;
+
+public sealed partial class DuckpanelClient
+{
+    private readonly Func<DateTimeOffset> utcNow;
+    private readonly Dictionary<string, object> automatic;
+    private readonly string? release;
+    private readonly string environment;
+    private readonly TaskCompletionSource<bool> ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private volatile bool optedOut;
+    private string session = Guid.NewGuid().ToString();
+    private DateTimeOffset? lastEvent;
+    private readonly Queue<(long Time, string Name, JsonValue Data)> trail = new();
+    internal int TrailCount => trail.Count;
+
+    internal static Dictionary<string, object> AutomaticProperties(DuckpanelOptions options)
+    {
+        var platform = options.Platform ?? (
+            RuntimeInformation.IsOSPlatform(OSPlatform.Create("ANDROID")) ? "android" :
+            RuntimeInformation.IsOSPlatform(OSPlatform.Create("IOS")) ? "ios" :
+            RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? "windows" :
+            RuntimeInformation.IsOSPlatform(OSPlatform.OSX) ? "macos" :
+            RuntimeInformation.IsOSPlatform(OSPlatform.Linux) ? "linux" : "dotnet");
+        var props = new Dictionary<string, object>
+        {
+            ["$platform"] = platform,
+            ["$os"] = platform
+        };
+        var osVersion = options.OsVersion ?? Environment.OSVersion.Version.ToString();
+        if (osVersion.Length > 0) props["$os_version"] = osVersion;
+        if (!string.IsNullOrEmpty(options.DeviceModel)) props["$device_model"] = options.DeviceModel!;
+        if (!string.IsNullOrEmpty(options.Screen)) props["$screen"] = options.Screen!;
+        var locale = CultureInfo.CurrentCulture.IetfLanguageTag;
+        if (locale.Length > 0) props["$locale"] = locale.Replace('_', '-');
+        var version = options.AppVersion ?? Assembly.GetEntryAssembly()?.GetName().Version?.ToString();
+        if (!string.IsNullOrEmpty(version)) props["$app_version"] = version!;
+        return props;
+    }
+
+    private void AwaitLoad()
+    {
+        if (Thread.CurrentThread != owner) ready.Task.GetAwaiter().GetResult();
+    }
+
+    public string DistinctId
+    {
+        get { AwaitLoad(); return state?.DistinctId ?? ""; }
+    }
+
+    public bool HasOptedOut()
+    {
+        AwaitLoad();
+        return optedOut;
+    }
+
+    private void ClearPending()
+    {
+        state.Pending.Clear();
+        state.Outbox.Clear();
+        state.Dropped = 0;
+        deadline = long.MaxValue;
+    }
+
+    public void OptOut() => SetConsent(true);
+    public void OptIn() => SetConsent(false);
+
+    private void SetConsent(bool value) => Persist(() =>
+    {
+        optedOut = value;
+        state.OptedOut = value;
+        trail.Clear();
+        if (value) ClearPending();
+    });
+
+    public void Reset() => Persist(() =>
+    {
+        state.DistinctId = state.AnonymousId = Guid.NewGuid().ToString();
+        state.Super.Clear();
+        session = Guid.NewGuid().ToString();
+        lastEvent = null;
+        trail.Clear();
+    });
+
+    public void Identify(string userId) => Persist(() =>
+    {
+        if (optedOut) return;
+        if (string.IsNullOrEmpty(userId))
+        {
+            Warn("duckpanel: identify requires a user id");
+            return;
+        }
+        if (userId == state.DistinctId) return;
+        state.DistinctId = userId;
+        Record("$identify", new Dictionary<string, string?> { ["$anon_distinct_id"] = state.AnonymousId });
+    });
+
+    public void SetUserProperties(object properties) => Update("$set", properties);
+    public void SetOnce(object properties) => Update("$set_once", properties);
+
+    private void Update(string name, object properties) => Persist(() =>
+    {
+        if (!optedOut && Properties(properties) is JsonValue values)
+            Record(name, new Dictionary<string, JsonValue> { [name] = values });
+    }, eventOnly: true);
+
+    public void Increment(string name, double by = 1) => Persist(() =>
+    {
+        if (optedOut) return;
+        if (string.IsNullOrEmpty(name)) Warn("duckpanel: increment requires a property name");
+        else Record("$add", new Dictionary<string, object> { ["$add"] = new Dictionary<string, double> { [name] = by } });
+    }, eventOnly: true);
+
+    private JsonValue? Properties(object properties)
+    {
+        if (Wire.Snapshot(properties) is JsonValue value && value.Data is Dictionary<string, object?>) return value;
+        Warn("duckpanel: properties must be a JSON object");
+        return null;
+    }
+
+    public void Register(object properties) => Persist(() =>
+    {
+        if (optedOut || Properties(properties) is not JsonValue values) return;
+        foreach (var property in (Dictionary<string, object?>)values.Data!) state.Super[property.Key] = property.Value;
+    });
+
+    public void Track(string eventName, object? properties = null, object? ttl = null) =>
+        Persist(() => { if (!optedOut) Record(eventName, properties ?? new { }, ttl); }, eventOnly: true);
+
+    private void Record(string eventName, object properties, object? ttl = null)
+    {
+        if (Properties(properties) is not JsonValue caller)
+        {
+            dirty = true;
+            state.Dropped++;
+            return;
+        }
+        var now = utcNow();
+        var nextSession = now - lastEvent > TimeSpan.FromMinutes(30) ? Guid.NewGuid().ToString() : session;
+        var merged = new Dictionary<string, object?>();
+        foreach (var pair in state.Super) merged[pair.Key] = pair.Value;
+        foreach (var pair in automatic) merged[pair.Key] = pair.Value;
+        merged["$session_id"] = nextSession;
+        foreach (var property in (Dictionary<string, object?>)caller.Data!) merged[property.Key] = property.Value;
+        if (Validation.Track(eventName, merged, Warn) is not JsonValue snapshot)
+        {
+            dirty = true;
+            state.Dropped++;
+            return;
+        }
+        session = nextSession;
+        lastEvent = now;
+        int? days = lifetime?.EventDays(now);
+        if (!eventName.StartsWith("$", StringComparison.Ordinal) && Ttl.Validate(ttl, now, Warn) is Ttl shorter)
+            days = Math.Min(days ?? 3650, shorter.EventDays(now));
+        long time = now.ToUnixTimeMilliseconds();
+        if (trail.Count == 100) trail.Dequeue();
+        trail.Enqueue((time, eventName, caller));
+        Enqueue(Wire.Event(eventName, time, state.DistinctId, snapshot, days));
+    }
+}

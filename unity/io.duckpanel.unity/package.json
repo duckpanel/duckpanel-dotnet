@@ -1,0 +1,12 @@
+{
+  "name": "io.duckpanel.unity",
+  "displayName": "Duckpanel",
+  "version": "0.1.0",
+  "unity": "2021.3",
+  "description": "Duckpanel analytics and error reporting for Unity.",
+  "license": "MIT",
+  "author": { "name": "duckpanel" },
+  "documentationUrl": "https://github.com/duckpanel/duckpanel-dotnet",
+  "changelogUrl": "https://github.com/duckpanel/duckpanel-dotnet/blob/main/unity/io.duckpanel.unity/CHANGELOG.md",
+  "files": ["Runtime", "Plugins", "*.meta", "!Tests.meta", "CHANGELOG.md"]
+}

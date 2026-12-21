@@ -1,0 +1,129 @@
+# Duckpanel .NET core and Unity
+
+## Quick start
+
+Install the .NET Standard 2.1 core from NuGet.
+
+```sh
+dotnet add package Duckpanel
+```
+
+Supply your project key to send events to `https://ingest.duckpanel.io`.
+Initialize once at startup and keep the client for the app's lifetime.
+A second call returns the original client and warns.
+
+```csharp
+using Duckpanel;
+
+await using var client = DuckpanelClient.Init(projectKey, new DuckpanelOptions());
+
+if (client == null) return;
+client.Track("catalog_opened", new { category = "books" });
+client.Identify(userId); // After sign-in
+client.Track("checkout_started", new { items = 2 }, ttl: new { days = 7 });
+await client.FlushAsync();
+client.Reset(); // On sign-out
+```
+
+The client batches events in the background and saves pending work for retry.
+Await disposal at shutdown to flush and save. Use `FlushAsync()` to wait for
+a send attempt while the app is running.
+
+For Unity, follow the [Unity guide](https://github.com/duckpanel/duckpanel-dotnet/blob/main/unity/io.duckpanel.unity/README.md)
+to install the tarball in Package Manager. OpenUPM support is planned.
+
+## Self-hosting
+
+Pass your base URL in `DuckpanelOptions.Endpoint`. The SDK never reads the
+environment itself. To use `DUCKPANEL_ENDPOINT`, read it in your app and
+replace the quick start's initialization with this call.
+
+```csharp
+await using var client = DuckpanelClient.Init(projectKey, new DuckpanelOptions
+{
+    Endpoint = System.Environment.GetEnvironmentVariable("DUCKPANEL_ENDPOINT")
+});
+if (client == null) return;
+```
+
+An omitted, null, empty or whitespace-only endpoint selects the hosted
+default (`DuckpanelClient.DefaultEndpoint`).
+
+Use an absolute HTTP or HTTPS URL without a query or fragment. The SDK
+trims trailing slashes and keeps path prefixes. For example,
+`https://x.example/duckpanel/` sends batches to
+`https://x.example/duckpanel/v1/batch`.
+
+An invalid explicit endpoint leaves the client uninitialised. `Init` returns
+`null` and logs this warning. It never falls back to hosted ingest.
+
+```text
+duckpanel: invalid endpoint; expected an http(s) base URL without query or fragment
+```
+
+Call `Init` again with a valid endpoint to start tracking.
+
+## Offline storage
+
+For each queued event, the SDK appends one compact JSON line to
+`<state file>.journal` and flushes it to the operating system before returning.
+It combines a burst of events into one full snapshot about 100 ms after the
+last `Track` call, then clears the journal. All other saves happen immediately,
+including identity and consent changes, batch updates, flushes and disposal.
+
+A hard kill loses no completed write. On restart, the SDK replays events
+missing from the snapshot. It ignores a torn final line and trims it before
+the next append. The SDK doesn't call `fsync`, so a power cut may lose about
+100 ms of tracked events.
+
+## Event lifetime
+
+Set `DuckpanelOptions.Ttl` to `new { months = 1 }` for a one-month default.
+Omit both lifetime settings to use project retention alone. A lifetime can
+only shorten retention. Use nonnegative whole months, weeks or days totaling
+1–3650 days. Months follow the UTC calendar. The shorter of the default and
+event lifetime wins, so checkout events above get seven days. Events starting
+with `$` use only the default.
+
+## Opt out and back in
+
+Set `OptOutByDefault = true` during initialization to start with tracking
+disabled until consent. The SDK remembers the user's choice.
+
+```csharp
+client.OptOut();
+bool optedOut = client.HasOptedOut();
+// When the user chooses to resume tracking
+client.OptIn();
+```
+
+## Capture errors
+
+Set `DuckpanelOptions.BeforeSend` to edit a report before rate limiting.
+Return the edited dictionary to send it or `null` to discard it.
+Values can be `string`, `long`, finite `double`, `bool`, `null`,
+`IDictionary<string, object?>` or `IList<object?>`. The SDK removes
+unsupported values and logs one warning per affected report.
+
+Call `CaptureError` from your exception handler. Keep sensitive data out of
+messages and context. Set `CaptureErrors = false` to disable capture.
+
+```csharp
+catch (Exception error)
+{
+    client.CaptureError(error, new { operation = "checkout" });
+    throw;
+}
+```
+
+## Conformance
+
+Meets duckpanel contract 1.2. See the [rule report](https://github.com/duckpanel/duckpanel-dotnet/blob/main/docs/conformance/contract-1.2.txt).
+The headless core has no shell lifecycle callbacks or browser beacons.
+Automatic error hooks require native tests.
+
+## Development
+
+Run `./scripts/check.sh` with
+.NET 11, Node.js 24, Python 3 and Unity 6000.7.1f1 on macOS to repeat the
+local checks, including package verification and headless EditMode tests.
