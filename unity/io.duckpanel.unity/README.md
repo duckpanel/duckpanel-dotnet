@@ -2,8 +2,15 @@
 
 ## Quick start
 
-In Unity's Package Manager, choose **Add package from tarball** and select
-`io.duckpanel.unity-0.1.0.tgz`. OpenUPM support is planned.
+Install from [OpenUPM](https://openupm.com/packages/io.duckpanel.unity/):
+
+```sh
+openupm add io.duckpanel.unity
+```
+
+Or download `io.duckpanel.unity-0.1.0.tgz` from the
+[v0.1.0 release](https://github.com/duckpanel/duckpanel-dotnet/releases/tag/v0.1.0)
+and choose **Add package from tarball** in Unity's Package Manager.
 
 Enter your project key in the Inspector to send events to `https://ingest.duckpanel.io`.
 

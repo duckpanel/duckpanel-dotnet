@@ -30,7 +30,7 @@ Await disposal at shutdown to flush and save. Use `FlushAsync()` to wait for
 a send attempt while the app is running.
 
 For Unity, follow the [Unity guide](https://github.com/duckpanel/duckpanel-dotnet/blob/main/unity/io.duckpanel.unity/README.md)
-to install the tarball in Package Manager. OpenUPM support is planned.
+to install from OpenUPM or from the release tarball.
 
 ## Self-hosting
 
