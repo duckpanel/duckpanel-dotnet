@@ -66,6 +66,44 @@ public sealed partial class DeliveryTests
     }
 
     [Fact]
+    public async Task ExitRecordBeforeStartIsIgnored()
+    {
+        await LaunchExit(1);
+        options.ExitRecord = (_, start) => new ExitRecord { Reason = 4, Time = start - 1 };
+        await LaunchExit(2);
+        Assert.Empty(Events());
+    }
+
+    [Fact]
+    public async Task ExitRecordFailedSaveConsumesPreviousRun()
+    {
+        await LaunchExit(1);
+        var calls = new List<int>();
+        options.ExitRecord = (pid, _) => { calls.Add(pid); return null; };
+        Directory.CreateDirectory(RunFile + ".tmp");
+        await LaunchExit(2);
+        Directory.Delete(RunFile + ".tmp");
+        await LaunchExit(3);
+        Assert.Equal(new[] { 1 }, calls);
+    }
+
+    [Theory]
+    [InlineData("Native Method")]
+    [InlineData("Unknown Source")]
+    public async Task ExitRecordWithoutLocation(string source)
+    {
+        await LaunchExit(1);
+        var trace = Encoding.UTF8.GetBytes($"\"main\"\n  at a.B.c({source})\n");
+        options.ExitRecord = (_, start) => new ExitRecord { Reason = 6, Time = start, Trace = trace };
+        await LaunchExit(2);
+        var frame = Assert.Single(Props(Assert.Single(Events())).GetProperty("$frames").EnumerateArray());
+        Assert.Equal("text", frame.GetProperty("kind").GetString());
+        Assert.Equal("a.B.c", frame.GetProperty("function").GetString());
+        Assert.False(frame.TryGetProperty("file", out _));
+        Assert.False(frame.TryGetProperty("line", out _));
+    }
+
+    [Fact]
     public void ExitRecordSelection()
     {
         Assert.True(ExitRecord.Matches(3, 100, "app", 3, 100, "app"));
@@ -79,7 +117,7 @@ public sealed partial class DeliveryTests
     [InlineData(101, 100)]
     [InlineData(0, 0)]
     [InlineData(-1, 0)]
-    [InlineData(-2, 0)]
+    [InlineData(-2, 1)]
     [InlineData(-3, 1)]
     public async Task ExitRecordTrace(int count, int expected)
     {
@@ -88,7 +126,12 @@ public sealed partial class DeliveryTests
         var trace = Encoding.UTF8.GetBytes("\"worker\"\n" + line + "\"main\" prio=5\n" +
             string.Concat(Enumerable.Repeat(line, count < 0 ? 1 : count)) + "\"other\"\n" + line);
         if (count == -1) trace = [255];
-        if (count == -2) Array.Resize(ref trace, 512 * 1024 + 1);
+        if (count == -2)
+        {
+            Array.Resize(ref trace, 512 * 1024 + 1);
+            trace[^2] = 0xc3;
+            trace[^1] = 0xa9;
+        }
         if (count == -3) Array.Resize(ref trace, 512 * 1024);
         options.ExitRecord = (_, start) => new ExitRecord { Reason = 6, Time = start, Trace = trace };
         await LaunchExit(2);

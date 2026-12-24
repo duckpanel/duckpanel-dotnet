@@ -23,34 +23,31 @@ internal sealed class ExitRecord
     internal JsonArray MainFrames()
     {
         var frames = new JsonArray();
-        if (Trace == null || Trace.Length > 512 * 1024) return frames;
-        try
+        if (Trace == null) return frames;
+        using var lines = new StringReader(Encoding.UTF8.GetString(Trace, 0, Math.Min(Trace.Length, 512 * 1024)));
+        bool main = false;
+        while (frames.Count < 100 && lines.ReadLine() is string raw)
         {
-            using var lines = new StringReader(new UTF8Encoding(false, true).GetString(Trace));
-            bool main = false;
-            while (frames.Count < 100 && lines.ReadLine() is string raw)
+            string line = raw.Trim();
+            if (line.StartsWith("\"", StringComparison.Ordinal))
             {
-                string line = raw.Trim();
-                if (line.StartsWith("\"", StringComparison.Ordinal))
-                {
-                    if (main) break;
-                    main = line.StartsWith("\"main\"", StringComparison.Ordinal);
-                }
-                if (!main || !line.StartsWith("at ", StringComparison.Ordinal)) continue;
-                int open = line.IndexOf('('), colon = line.LastIndexOf(':');
-                if (open <= 3 || colon <= open + 1 || !line.EndsWith(")", StringComparison.Ordinal) ||
+                if (main) break;
+                main = line.StartsWith("\"main\"", StringComparison.Ordinal);
+            }
+            if (!main || !line.StartsWith("at ", StringComparison.Ordinal)) continue;
+            int open = line.IndexOf('('), colon = line.LastIndexOf(':');
+            if (open <= 3 || !line.EndsWith(")", StringComparison.Ordinal)) continue;
+            var frame = new JsonObject { ["kind"] = "text", ["function"] = line.Substring(3, open - 3) };
+            if (line.Substring(open) is not ("(Native Method)" or "(Unknown Source)"))
+            {
+                if (colon <= open + 1 ||
                     !int.TryParse(line.Substring(colon + 1, line.Length - colon - 2), NumberStyles.None,
                         CultureInfo.InvariantCulture, out int number)) continue;
-                frames.Add(new JsonObject
-                {
-                    ["kind"] = "text",
-                    ["function"] = line.Substring(3, open - 3),
-                    ["file"] = line.Substring(open + 1, colon - open - 1),
-                    ["line"] = number
-                });
+                frame["file"] = line.Substring(open + 1, colon - open - 1);
+                frame["line"] = number;
             }
+            frames.Add(frame);
         }
-        catch (DecoderFallbackException) { frames.Clear(); }
         return frames;
     }
 }
@@ -75,7 +72,11 @@ public sealed partial class DuckpanelClient
             if (File.Exists(path)) File.Replace(path + ".tmp", path, null);
             else File.Move(path + ".tmp", path);
         }
-        catch (Exception) { Warn("duckpanel: cannot save run"); }
+        catch (Exception)
+        {
+            DeleteNative("run.json");
+            Warn("duckpanel: cannot save run");
+        }
         try
         {
             if (saved != null && Json.Read(saved) is JsonObject run &&
