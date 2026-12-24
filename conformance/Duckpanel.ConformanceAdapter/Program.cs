@@ -8,7 +8,7 @@ Console.WriteLine(JsonSerializer.Serialize(new
         sdk = Sdk.Name,
         version = Sdk.Version,
         contract = "1.3",
-        capabilities = new[] { "device_info", "app_version", "dev_environment", "storage", "sync_storage", "gzip", "exceptions", "instances", "await_flush" },
+        capabilities = new[] { "device_info", "app_version", "dev_environment", "storage", "sync_storage", "gzip", "exceptions", "instances", "await_flush", "network" },
         skips = new Dictionary<string, string>
         {
             ["C-PLAT-8"] = "Headless core has no shell lifecycle notifications.",
@@ -34,6 +34,10 @@ DuckpanelOptions Options(JsonElement input)
     {
         switch (property.Name)
         {
+            case "network_name" when property.Value.ValueEquals("test"):
+                options.NetworkName = (url, _, name) =>
+                    url.Contains("/drop/") ? null : url.Contains("/rename/") ? "renamed" : name;
+                break;
             case "performance":
                 foreach (var flag in property.Value.EnumerateObject())
                 {
@@ -83,6 +87,7 @@ async Task<object?> Execute(string cmd, JsonElement input)
         case "init":
             DuckpanelClient.Init(Text("key"), Options(input.GetProperty("options")));
             return null;
+        case "endpoint_name": return DuckpanelClient.EndpointName(Text("url"));
         case "route_name": return DuckpanelClient.RouteName(Text("route"));
         case "ttl_days":
             return Ttl.Parse(input.GetProperty("ttl"))?.DaysAt(
@@ -99,6 +104,13 @@ async Task<object?> Execute(string cmd, JsonElement input)
     {
         case "clock":
             Volatile.Write(ref clock, clock + input.GetProperty("advance_ms").GetDouble());
+            await client.CheckDueAsync();
+            break;
+        case "perf_calls":
+            foreach (var call in input.GetProperty("calls").EnumerateArray())
+                client.MeasureCall(call.GetProperty("url").GetString()!, call.GetProperty("method").GetString()!,
+                    call.GetProperty("duration_ms").GetDouble(),
+                    call.TryGetProperty("status", out var status) ? status.GetInt32() : null);
             await client.CheckDueAsync();
             break;
         case "screen":

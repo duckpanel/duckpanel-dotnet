@@ -56,6 +56,40 @@ public sealed class DeliveryTests : IAsyncLifetime
     private static JsonElement Parse(string body) => JsonSerializer.Deserialize<JsonElement>(body);
 
     [Fact]
+    public async Task MeasuresNamedCallsAndDropsExcludedUrls()
+    {
+        double ms = 0;
+        options.MonotonicClock = () => ms;
+        options.NetworkName = (url, method, name) => name switch
+        {
+            "x/rename" when method == "get" && url == "https://x/rename?q=1" => "renamed",
+            "x/drop" => null,
+            "x/empty" => "",
+            "x/throw/*" => throw new Exception(),
+            _ => name
+        };
+        await using var client = Open();
+        client.MeasureCall(options.Endpoint + "/v1/batch?key=x", "post", 1, 500);
+        client.MeasureCall("https://x/drop", "get", 1, 200);
+        client.MeasureCall("https://x/empty", "get", 1, 200);
+        client.MeasureCall("https://x/throw/42", "post", 1, 200);
+        foreach (var status in new int?[] { null, 499, 500 })
+            client.MeasureCall("https://x/rename?q=1", "get", 1, status);
+        await client.CheckDueAsync();
+        ms = 60000;
+        await client.CheckDueAsync();
+        await client.FlushAsync();
+
+        Assert.StartsWith("duckpanel: ", Assert.Single(warnings));
+        var stats = Events().ToDictionary(e => Props(e).GetProperty("$endpoint").GetString()!, Props);
+        Assert.Equal(2, stats.Count);
+        Assert.Equal("POST", stats["x/throw/*"].GetProperty("$method").GetString());
+        Assert.Equal("GET", stats["renamed"].GetProperty("$method").GetString());
+        Assert.Equal(2, stats["renamed"].GetProperty("$failed").GetInt32());
+        Assert.Equal(3, stats["renamed"].GetProperty("$buckets").Deserialize<int[]>()!.Sum());
+    }
+
+    [Fact]
     public async Task TrackDropsReservedNamesAndKeepsSdkEvents()
     {
         string[] names = ["$timing", "$app_start", "$screen_load", "$web_vitals", "$hang", "$frame_stats", "$network_stats"];

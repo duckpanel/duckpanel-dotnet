@@ -9,6 +9,10 @@ namespace Duckpanel;
 
 public sealed class DuckpanelOptions
 {
+    /// <summary>Receives the URL, method and default endpoint name. Return a safe name,
+    /// or null or an empty string to omit the call. Exceptions keep the default name.</summary>
+    public Func<string, string, string, string?>? NetworkName { get; set; }
+
     public string? Endpoint { get; set; }
     public string? StorageDirectory { get; set; }
     public Action<string> Logger { get; set; } = Console.Error.WriteLine;
@@ -125,6 +129,8 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
     {
         options ??= new();
         projectKey ??= "";
+        ownEndpoint = endpoint;
+        networkName = options.NetworkName;
         logger = options.Logger;
         threshold = Clamp(options.FlushAt, 1, 500, "flush_at");
         limit = Clamp(options.MaxQueuedEvents, 100, 100000, "max_queued_events");

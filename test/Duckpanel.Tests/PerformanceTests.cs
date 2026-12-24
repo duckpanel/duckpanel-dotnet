@@ -10,6 +10,25 @@ public sealed class PerformanceTests : IDisposable
 
     public void Dispose() => directory.Delete(true);
 
+    [Theory]
+    [InlineData("https://api.example.com/users/8841/orders", "api.example.com/users/*/orders")]
+    [InlineData("https://API.Example.com/v1/users", "api.example.com/v1/users")]
+    [InlineData("https://api.example.com:443/a", "api.example.com/a")]
+    [InlineData("http://localhost:8080/items/42?x=1#f", "localhost:8080/items/*")]
+    [InlineData("http://localhost:80/items", "localhost/items")]
+    [InlineData("https://u:p@api.example.com/x", "api.example.com/x")]
+    [InlineData("https://api.example.com/orders/3f2a9c1e-8b7d-4c6a-9e5f-1a2b3c4d5e6f", "api.example.com/orders/*")]
+    [InlineData("https://api.example.com/commits/9fceb02d0ae598e95dc970b74767f19372d61af8", "api.example.com/commits/*")]
+    [InlineData("https://api.example.com/files/deadbeefcafe", "api.example.com/files/deadbeefcafe")]
+    [InlineData("https://api.example.com/tokens/abcDEF123456ghiJKL", "api.example.com/tokens/*")]
+    [InlineData("https://api.example.com/v2/report-2024", "api.example.com/v2/report-2024")]
+    [InlineData("https://api.example.com", "api.example.com/")]
+    [InlineData("https://api.example.com/search?q=1", "api.example.com/search")]
+    [InlineData("not a url", null)]
+    [InlineData("ftp://x", null)]
+    public void NamesEndpoints(string url, string? name) =>
+        Assert.Equal(name, DuckpanelClient.EndpointName(url));
+
     [Fact]
     public async Task MeasuresDoesNotWaitForLoad()
     {

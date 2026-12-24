@@ -70,6 +70,29 @@ public sealed partial class DuckpanelClient
         deadline = long.MaxValue;
     }
 
+    private readonly string ownEndpoint;
+    private readonly Func<string, string, string, string?>? networkName;
+
+    internal static string? EndpointName(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+            return null;
+        return uri.Authority.ToLowerInvariant() + RouteName(uri.AbsolutePath);
+    }
+
+    internal void MeasureCall(string url, string method, double ms, int? status)
+    {
+        if (url.StartsWith(ownEndpoint, StringComparison.Ordinal)) return;
+        var name = EndpointName(url);
+        if (name == null) return;
+        if (networkName != null)
+        {
+            try { name = networkName(url, method, name); }
+            catch (Exception) { Warn("duckpanel: network_name threw, using default name"); }
+        }
+        if (!string.IsNullOrEmpty(name)) RecordCall(name, method.ToUpperInvariant(), ms, status);
+    }
+
     private string? screenName;
 
     /// <summary>Names a URL path as a screen: drops the query and fragment and replaces
