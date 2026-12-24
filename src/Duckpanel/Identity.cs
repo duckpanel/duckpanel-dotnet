@@ -72,6 +72,8 @@ public sealed partial class DuckpanelClient
 
     private string? screenName;
 
+    /// <summary>Names a URL path as a screen: drops the query and fragment and replaces
+    /// id-like segments with <c>*</c>. Use it as <c>Screen(DuckpanelClient.RouteName(path))</c>.</summary>
     public static string RouteName(string route)
     {
         if (route == null) return "";
@@ -84,6 +86,8 @@ public sealed partial class DuckpanelClient
         return string.Join("/", parts);
     }
 
+    /// <summary>Sets the current screen, sent as given on error reports, and adds a screen crumb.
+    /// Keep ids out of the name; use <see cref="RouteName"/> for paths.</summary>
     public void Screen(string name) => Post(() =>
     {
         if (string.IsNullOrEmpty(name))

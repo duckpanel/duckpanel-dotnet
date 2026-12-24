@@ -19,7 +19,10 @@ public sealed class DuckpanelOptions
     public bool OptOutByDefault { get; set; }
     public string? AppVersion { get; set; }
     public bool CaptureConsole { get; set; }
+    /// <summary>Which kinds of performance measuring are on.</summary>
     public PerformanceOptions Performance { get; set; } = new();
+    /// <summary>Share of installs, 0 to 1, that measure screen loads, frames and network calls.
+    /// Drawn once per install and kept. Out-of-range values are clamped with a warning.</summary>
     public double PerformanceSampleRate { get; set; } = 1;
     public bool CaptureErrors { get; set; } = true;
     /// <summary>Edit an error report or return null to discard it. Values may be string,

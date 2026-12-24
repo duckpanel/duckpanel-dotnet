@@ -3,6 +3,7 @@ using System.Collections.Generic;
 
 namespace Duckpanel;
 
+/// <summary>Turns each kind of performance measuring on or off. Every kind is on by default.</summary>
 public sealed class PerformanceOptions
 {
     public bool AppStart { get; set; } = true;
