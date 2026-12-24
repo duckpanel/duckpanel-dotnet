@@ -149,6 +149,7 @@ public sealed partial class DeliveryTests
     [Theory]
     [InlineData("native", "signal")]
     [InlineData("fatal", "exception")]
+    [InlineData("fatal-trace", "exception")]
     [InlineData("hang", "exit")]
     [InlineData("bad-mark", "exit")]
     public async Task ExitRecordPrecedence(string source, string mechanism)
@@ -163,7 +164,7 @@ public sealed partial class DeliveryTests
                 SaveHang(client);
                 Assert.True(File.Exists(Saved));
             }
-            if (source == "fatal")
+            if (source is "fatal" or "fatal-trace")
             {
                 client.CaptureUnhandled(new Exception(), true);
                 Assert.Equal("7", File.ReadAllText(Mark));
@@ -171,7 +172,8 @@ public sealed partial class DeliveryTests
         }
         if (source == "native") File.WriteAllText(Previous, Crash + Stack);
         if (source == "bad-mark") File.WriteAllText(Mark, "bad");
-        options.ExitRecord = (_, start) => new ExitRecord { Reason = 5, Time = start };
+        var trace = source == "fatal-trace" ? Stone(Backtrace("/lib"), pid: 7) : null;
+        options.ExitRecord = (_, start) => new ExitRecord { Reason = 5, Time = start, Trace = trace };
         await LaunchExit(8);
         Assert.Equal(mechanism, Props(Assert.Single(Events())).GetProperty("$mechanism").GetString());
         Assert.False(File.Exists(Mark) || File.Exists(Saved) || File.Exists(Previous));

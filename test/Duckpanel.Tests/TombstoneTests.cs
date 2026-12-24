@@ -62,6 +62,33 @@ public sealed partial class DeliveryTests
     }
 
     [Fact]
+    public void TombstoneInvalidUtf8()
+    {
+        var data = JoinWire(Stone(Backtrace("/lib"), signal: 6), Blob(14, new byte[] { 0xff }));
+        var crash = NativeStack.ParseTombstone(data)!;
+        Assert.Single(crash.Frames);
+        Assert.Equal("\uFFFD", crash.Message);
+    }
+
+    [Fact]
+    public void TombstoneSkipsJit()
+    {
+        var frames = JoinWire(Backtrace("/memfd:jit-cache (deleted)"), Backtrace("/lib"));
+        var crash = NativeStack.ParseTombstone(Stone(frames))!;
+        Assert.Single(crash.Frames);
+        Assert.Single(crash.Modules);
+    }
+
+    [Fact]
+    public void TombstoneUnderflowDropsOnlyAffectedModule()
+    {
+        var frames = JoinWire(Backtrace("/bad"), Backtrace("/bad", 8), Backtrace("/lib"));
+        var crash = NativeStack.ParseTombstone(Stone(frames))!;
+        Assert.Single(crash.Frames);
+        Assert.Equal("lib", JsonSerializer.SerializeToElement(Assert.Single(crash.Modules)).GetProperty("name").GetString());
+    }
+
+    [Fact]
     public void TombstoneMalformed()
     {
         var valid = Stone(Backtrace("/lib"));

@@ -235,6 +235,8 @@ public sealed partial class DuckpanelClient
         try
         {
             var crash = ReadPrevious(previous?.Pid ?? 0);
+            if (crash is not { Signal: not null, Void: false } && previous is { } last &&
+                ReadNative("crash-mark") == last.Pid.ToString(CultureInfo.InvariantCulture)) return;
             var exit = previous is { } run ? ReadExit(run.Pid, run.Start) : null;
             crash = NativeStack.ResolveTombstone(crash, exit);
             if (crash is { Signal: not null, Void: false })
@@ -242,7 +244,6 @@ public sealed partial class DuckpanelClient
                 Report(crash.Signal, crash.Message!, crash.Frames, false, null, true, crash.Modules, "signal",
                     crash.Time, crash.Context == null ? null : (JsonObject?)Json.Read(crash.Context));
             }
-            else if (previous is { } last && ReadNative("crash-mark") == last.Pid.ToString(CultureInfo.InvariantCulture)) return;
             else if (!ReportExit(exit) && ReadNative("hang.json") is string saved) RecoverHang(saved);
         }
         finally

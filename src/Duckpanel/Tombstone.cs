@@ -62,7 +62,7 @@ internal sealed partial class NativeStack
         internal ulong Number => type == 0 ? value : throw new FormatException();
         internal int Id => checked((int)Number);
         internal Wire Message => type == 2 ? new Wire(data, start, pos) : throw new FormatException();
-        internal string Text => type == 2 ? StrictUtf8.GetString(data, start, pos - start) : throw new FormatException();
+        internal string Text => type == 2 ? System.Text.Encoding.UTF8.GetString(data, start, pos - start) : throw new FormatException();
     }
 
     internal static NativeStack? ParseTombstone(byte[] data)
@@ -144,9 +144,9 @@ internal sealed partial class NativeStack
             }
             bool adjust = caller && arch == "arm64";
             caller = true;
-            if (!path.StartsWith("/", StringComparison.Ordinal)) continue;
+            if (!path.StartsWith("/", StringComparison.Ordinal) || path.StartsWith("/memfd:", StringComparison.Ordinal)) continue;
             var key = (path, id);
-            ulong load = checked(pc - relative);
+            ulong? load = pc < relative ? null : pc - relative;
             bases[key] = bases.TryGetValue(key, out var prior) && prior != load ? null : load;
             rows.Add((key, adjust ? checked(pc + 4) : pc, function));
         }
