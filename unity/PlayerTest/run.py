@@ -51,7 +51,7 @@ def cleanup():
                     file.unlink()
 
 
-def prepare_project():
+def prepare_project(package=Path("unity/io.duckpanel.unity")):
     source = Path("unity/TestProject")
     settings = project / "ProjectSettings"
     settings.mkdir()
@@ -60,7 +60,7 @@ def prepare_project():
     packages.mkdir()
     manifest = json.loads((source / "Packages/manifest.json").read_text())
     manifest.pop("testables")
-    manifest["dependencies"]["io.duckpanel.unity"] = "file:" + str(Path("unity/io.duckpanel.unity").resolve())
+    manifest["dependencies"]["io.duckpanel.unity"] = "file:" + str(package.resolve())
     (packages / "manifest.json").write_text(json.dumps(manifest))
 
 

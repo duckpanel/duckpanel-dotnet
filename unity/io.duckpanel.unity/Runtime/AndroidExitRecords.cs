@@ -22,10 +22,16 @@ namespace Duckpanel.Unity
         }
 
 #if UNITY_ANDROID && !UNITY_EDITOR && DUCKPANEL_ANDROIDJNI
+#if DUCKPANEL_PLAYER_TEST
+        internal static volatile bool LookupRan, IgnoreTrace;
+#endif
         internal static ExitRecord Lookup(int previousPid, long start)
         {
             try
             {
+#if DUCKPANEL_PLAYER_TEST
+                LookupRan = true;
+#endif
                 // Recovery runs on the core worker.
                 if (AndroidJNI.AttachCurrentThread() != 0) return null;
                 try { return Find(previousPid, start); }
@@ -70,6 +76,9 @@ namespace Duckpanel.Unity
         {
             try
             {
+#if DUCKPANEL_PLAYER_TEST
+                if (IgnoreTrace) return null;
+#endif
                 using var stream = info.Call<AndroidJavaObject>("getTraceInputStream");
                 if (stream == null) return null;
                 try

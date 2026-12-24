@@ -31,3 +31,8 @@ for arch in arm64 x86_64; do
 done
 ./scripts/unity-test.sh
 TEST_BACKEND=mono TEST_STRIPPING=medium TEST_CASES=deliver ./scripts/unity-player-test.sh
+if [ -n "${ANDROID_SERIAL:-}" ] && [ "${TEST_UNITY_ANDROID:-}" = 1 ]; then
+    ./scripts/unity-android-test.sh
+else
+    echo "SKIP Unity Android: set TEST_UNITY_ANDROID=1 and ANDROID_SERIAL"
+fi

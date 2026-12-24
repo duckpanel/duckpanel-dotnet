@@ -30,6 +30,20 @@ public sealed class PlayerTest : MonoBehaviour
             PlayerSettings.SetManagedStrippingLevel(ios, (ManagedStrippingLevel)Enum.Parse(typeof(ManagedStrippingLevel), stripping, true));
         Debug.Log("INFO iOS stripping " + PlayerSettings.GetManagedStrippingLevel(ios));
         PlayerSettings.enableCrashReportAPI = Environment.GetEnvironmentVariable("TEST_REPORTER") == "1";
+#elif UNITY_ANDROID
+        const BuildTarget target = BuildTarget.Android;
+        var android = UnityEditor.Build.NamedBuildTarget.Android;
+        PlayerSettings.SetApplicationIdentifier(android, "unity.DuckpanelTests." + PlayerSettings.productName);
+        PlayerSettings.SetScriptingBackend(android, ScriptingImplementation.IL2CPP);
+        PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARM64;
+        EditorUserBuildSettings.development = false;
+        var settings = Type.GetType("UnityEditor.Android.UserBuildSettings, UnityEditor.Android.Extensions", true);
+        var symbols = settings.GetNestedType("DebugSymbols");
+        foreach (var pair in new[] { ("level", "Full"), ("format", "Zip") })
+        {
+            var property = symbols.GetProperty(pair.Item1);
+            property.SetValue(null, Enum.Parse(property.PropertyType, pair.Item2, true));
+        }
 #else
         const BuildTarget target = BuildTarget.StandaloneOSX;
         PlayerSettings.SetApplicationIdentifier(UnityEditor.Build.NamedBuildTarget.Standalone,
@@ -53,8 +67,10 @@ public sealed class PlayerTest : MonoBehaviour
         var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene);
         new GameObject("Probe").AddComponent<PlayerTest>();
         EditorSceneManager.SaveScene(scene, "Assets/Probe.unity");
-        var report = BuildPipeline.BuildPlayer(new[] { scene.path }, Environment.GetEnvironmentVariable("TEST_APP"),
-            target, BuildOptions.None);
+        var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions {
+            scenes = new[] { scene.path }, locationPathName = Environment.GetEnvironmentVariable("TEST_APP"),
+            target = target, extraScriptingDefines = new[] { "DUCKPANEL_PLAYER_TEST" }
+        });
         if (report.summary.result != UnityEditor.Build.Reporting.BuildResult.Succeeded) EditorApplication.Exit(1);
     }
 #endif
@@ -62,6 +78,13 @@ public sealed class PlayerTest : MonoBehaviour
 #if UNITY_IOS && !UNITY_EDITOR
     const string FaultLibrary = "__Internal";
     [DllImport(FaultLibrary)] static extern void fault_handlers(int installed);
+#elif UNITY_ANDROID && !UNITY_EDITOR
+    const string FaultLibrary = "__Internal";
+    [DllImport(FaultLibrary)] static extern void dp_uninstall();
+    [DllImport(FaultLibrary)] static extern void fault_abort();
+    AndroidJavaObject activity;
+    string launch;
+    System.Threading.Tasks.Task flush;
 #else
     const string FaultLibrary = "playerfault";
 #endif
@@ -82,6 +105,16 @@ public sealed class PlayerTest : MonoBehaviour
         var endpoint = Environment.GetEnvironmentVariable("DP_ENDPOINT");
         // Allow for slow simulator frames outside the timed hang and recovery probes.
         int hangMs = scenario == "hang" || scenario == "kill" || scenario == "recover" ? 2000 : 10000;
+#elif UNITY_ANDROID && !UNITY_EDITOR
+        using var player = new AndroidJavaClass("com.unity3d.player.UnityPlayer");
+        activity = player.GetStatic<AndroidJavaObject>("currentActivity");
+        using var intent = activity.Call<AndroidJavaObject>("getIntent");
+        string Extra(string key) => intent.Call<string>("getStringExtra", key);
+        scenario = Extra("probe");
+        launch = Extra("launch");
+        var endpoint = Extra("endpoint");
+        AndroidExitRecords.IgnoreTrace = Extra("previous") == "fallback";
+        const int hangMs = 0;
 #else
         var args = Environment.GetCommandLineArgs();
         int index = Array.IndexOf(args, "-probe");
@@ -90,6 +123,9 @@ public sealed class PlayerTest : MonoBehaviour
         const int hangMs = 2000;
 #endif
         var client = DuckpanelUnity.Init("probe", new DuckpanelOptions {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            CaptureErrors = scenario != "disabled",
+#endif
             Endpoint = endpoint, FlushAt = 1, HangErrorMs = scenario == "disabled" ? 0 : hangMs
         });
         if (scenario == "deliver")
@@ -111,17 +147,44 @@ public sealed class PlayerTest : MonoBehaviour
         if (Time.realtimeSinceStartupAsDouble - start < 1) return;
         if (ran)
         {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            if (Time.realtimeSinceStartupAsDouble - start > 2)
+            {
+                flush ??= DuckpanelUnity.Client.FlushAsync();
+                if (flush.IsCompletedSuccessfully && launch != null)
+                {
+                    Debug.Log("DONE " + launch);
+                    launch = null;
+                }
+            }
+#else
             if (Time.realtimeSinceStartupAsDouble - start > 2) Application.Quit();
+#endif
             return;
         }
         ran = true;
+#if UNITY_ANDROID && !UNITY_EDITOR
+        Debug.Log("READY " + launch + " lookup=" + AndroidExitRecords.LookupRan);
+#else
         Debug.Log("Running " + scenario);
+#endif
         switch (scenario)
         {
             case "marshal": Marshal.WriteInt32(IntPtr.Zero, 1); break;
             case "main": fault_write(); break;
             case "worker": fault_worker(); break;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            case "quick":
+            case "fallback": fault_write(); break;
+            case "bypass": dp_uninstall(); fault_write(); break;
+            case "abort": fault_abort(); break;
+            case "java":
+                using (var crash = new AndroidJavaObject("unity.probe.Crash"))
+                    activity.Call("runOnUiThread", crash);
+                break;
+#else
             case "abort": Utils.ForceCrash(ForcedCrashCategory.Abort); break;
+#endif
             case "native-stack": fault_stack(1000000); break;
             case "managed-stack": Recurse(10000000); break;
             case "caught":
@@ -134,9 +197,14 @@ public sealed class PlayerTest : MonoBehaviour
                     throw new InvalidOperationException();
                 }
                 break;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            case "disabled":
+#endif
             case "uncaught": missing.ToString(); break;
             case "hang":
+#if !UNITY_ANDROID || UNITY_EDITOR
             case "disabled":
+#endif
             case "kill": SpinOuter(scenario == "kill" ? 30 : 3); break;
         }
         start = Time.realtimeSinceStartupAsDouble;
