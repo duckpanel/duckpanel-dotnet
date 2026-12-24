@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using JsonObject = System.Collections.Generic.Dictionary<string, object?>;
 
@@ -91,22 +94,90 @@ public sealed partial class DuckpanelClient
 
     private static JsonObject ReportProps(JsonValue item) => (JsonObject)((JsonObject)item.Data!)["props"]!;
 
+    internal IReadOnlyDictionary<string, (byte[] Bytes, string Type, long Captured)> Held => held;
+    private readonly bool attachLogs;
+    private readonly Queue<string> logRing = new();
+    internal List<string> LogRing { get { lock (logRing) return logRing.ToList(); } }
+
+    internal void RecordLog(string text)
+    {
+        if (!attachLogs || !ready.Task.IsCompleted || optedOut) return;
+        lock (logRing)
+        {
+            if (optedOut) return;
+            var lines = text.Replace("\r\n", "\n").Split('\n');
+            int count = lines.Length - (text.EndsWith("\n", StringComparison.Ordinal) ? 1 : 0);
+            for (int i = Math.Max(0, count - 500); i < count; i++)
+            {
+                if (logRing.Count == 500) logRing.Dequeue();
+                logRing.Enqueue(Cut(lines[i], 2048));
+            }
+        }
+    }
+
+    private static List<string> CapLog(IList<string> lines)
+    {
+        var result = new List<string>();
+        int remaining = 262144;
+        for (int i = lines.Count - 1; i >= 0 && result.Count < 500; i--)
+        {
+            var line = Cut(lines[i], 2048);
+            remaining -= Encoding.UTF8.GetByteCount(line);
+            if (remaining < 0) break;
+            result.Add(line);
+            remaining--;
+        }
+        result.Reverse();
+        return result;
+    }
+
+    private void AttachLog(JsonObject props)
+    {
+        var lines = CapLog(LogRing);
+        if (lines.Count == 0) return;
+        var info = new AttachmentInfo("log", props) { Lines = lines };
+        if (!Keep(info) || info.Lines == null) return;
+        try
+        {
+            lines = CapLog(info.Lines);
+            if (lines.Count == 0) return;
+            var bytes = Encoding.UTF8.GetBytes(string.Join("\n", lines));
+            using var output = new MemoryStream();
+            using (var gzip = new GZipStream(output, CompressionLevel.Optimal, true))
+                gzip.Write(bytes, 0, bytes.Length);
+            Hold(props, "log", output.ToArray(), "text/plain");
+        }
+        catch (Exception) { Warn("duckpanel: cannot attach log"); }
+    }
+
+    private void Hold(JsonObject props, string kind, byte[] bytes, string type)
+    {
+        if (bytes.Length > 5242880 - held.Values.Sum(a => a.Bytes.Length)) return;
+        var id = Guid.NewGuid().ToString();
+        held.Add(id, (bytes, type, clock.ElapsedMilliseconds));
+        if (props.GetValueOrDefault("$attachments") is not List<object?> entries)
+            props["$attachments"] = entries = new();
+        entries.Insert(0, new JsonObject { ["id"] = id, ["kind"] = kind, ["bytes"] = bytes.Length });
+    }
+
     private void SubmitReport(JsonValue item)
     {
         var props = ReportProps(item);
         props.Remove("$attachments");
-        if (screenshotSource != null && props.GetValueOrDefault("$mechanism") is "exception"
-            && props.GetValueOrDefault("$fatal") is not true
-            && (props.GetValueOrDefault("$handled") is false || attachOn == AttachOn.All))
+        bool fatal = props.GetValueOrDefault("$fatal") is true;
+        if (props.GetValueOrDefault("$mechanism") is "exception"
+            && (fatal || props.GetValueOrDefault("$handled") is false || attachOn == AttachOn.All))
         {
-            double now = MonotonicNow();
-            if (now - lastAttempt >= 2000 && ScreenAllowed() && held.Count + waiting.Count < 10
-                && Keep(new AttachmentInfo("screenshot", props)))
+            double now = screenshotSource != null && !fatal ? MonotonicNow() : double.NaN;
+            bool capture = now - lastAttempt >= 2000 && ScreenAllowed() && held.Count + waiting.Count < 10
+                && Keep(new AttachmentInfo("screenshot", props));
+            if (attachLogs && held.Count + waiting.Count + (capture ? 1 : 0) < 10) AttachLog(props);
+            if (capture)
             {
                 lastAttempt = now;
                 var request = new ScreenshotRequest(mask, FinishScreenshot);
                 waiting.Add(request, (item, clock.ElapsedMilliseconds + 1000));
-                try { screenshotSource(request); }
+                try { screenshotSource!(request); }
                 catch (Exception) { request.Complete(null); }
                 return;
             }
@@ -131,15 +202,8 @@ public sealed partial class DuckpanelClient
         }
         if (!waiting.Remove(request, out var report)) return;
         long now = clock.ElapsedMilliseconds;
-        if (now < report.Deadline && bytes != null && type != null
-            && bytes.Length <= 5242880 - held.Values.Sum(a => a.Bytes.Length))
-        {
-            var id = Guid.NewGuid().ToString();
-            var props = ReportProps(report.Item);
-            props["$attachments"] = new[] { new { id, kind = "screenshot", bytes = bytes.Length } };
-            if (Size(props) <= Budget) held.Add(id, (bytes, type, now));
-            else props.Remove("$attachments");
-        }
+        if (now < report.Deadline && bytes != null && type != null)
+            Hold(ReportProps(report.Item), "screenshot", bytes, type);
         SendReport(report.Item);
     }
 
@@ -162,6 +226,12 @@ public sealed partial class DuckpanelClient
 
     private void SendReport(JsonValue item)
     {
+        var props = ReportProps(item);
+        if (props.GetValueOrDefault("$attachments") is List<object?> entries && Size(props) > Budget)
+        {
+            foreach (var entry in entries.Cast<JsonObject>()) held.Remove((string)entry["id"]!);
+            props.Remove("$attachments");
+        }
         Enqueue(item);
         Build();
     }

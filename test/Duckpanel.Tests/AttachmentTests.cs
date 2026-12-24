@@ -1,3 +1,5 @@
+using System.IO.Compression;
+
 namespace Duckpanel.Tests;
 
 public sealed partial class DeliveryTests
@@ -226,5 +228,161 @@ public sealed partial class DeliveryTests
             Assert.Equal(action == "complete", Assert.Single(Pictures()));
             Assert.Equal(id, Assert.Single(Events()).GetProperty("distinct_id").GetString());
         }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LogIsReadyBeforeCaptureAndListedSecond(bool mask)
+    {
+        Screenshots(false);
+        if (!mask) options.Mask = false;
+        options.AttachLogs = true;
+        var release = new TaskCompletionSource<int>();
+        respond = () => release.Task;
+        await using var client = Open();
+        try
+        {
+            Assert.False(client.HasOptedOut());
+            client.RecordLog("first\r\nsecond\n");
+            Error(client);
+            var request = Assert.Single(shots);
+            Assert.Equal(mask, request.Mask);
+            var log = Assert.Single(client.Held);
+            Assert.Equal("text/plain", log.Value.Type);
+            using var gzip = new GZipStream(new MemoryStream(log.Value.Bytes), CompressionMode.Decompress);
+            Assert.Equal("first\nsecond", await new StreamReader(gzip).ReadToEndAsync());
+            request.Complete(new byte[1], "image/jpeg");
+            await Next();
+            var entries = Props(Assert.Single(Events())).GetProperty("$attachments");
+            Assert.Equal("screenshot", entries[0].GetProperty("kind").GetString());
+            Assert.Equal("log", entries[1].GetProperty("kind").GetString());
+            Assert.Equal(log.Key, entries[1].GetProperty("id").GetString());
+            Assert.Equal(log.Value.Bytes.Length, entries[1].GetProperty("bytes").GetInt32());
+        }
+        finally { release.SetResult(204); }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task LogsFollowExceptionEligibilityOnly(bool enabled, bool all)
+    {
+        Screenshots();
+        options.NoScreenshotOn = ["*"];
+        options.NoCaptureShown = () => true;
+        if (enabled) options.AttachLogs = true;
+        if (all) options.AttachOn = AttachOn.All;
+        options.BeforeSend = p =>
+        {
+            if (Equals(p["$error_message"], "hang")) p["$mechanism"] = "hang";
+            return p;
+        };
+        await using var client = Open();
+        Assert.False(client.HasOptedOut());
+        client.RecordLog("line");
+        if (!enabled) Assert.Empty(client.LogRing);
+        client.CaptureError(new Exception());
+        client.CaptureUnhandled(new Exception(), true);
+        Error(client, "hang");
+        for (int i = 0; i < 3; i++) Error(client);
+        await client.FlushAsync();
+        Assert.Empty(shots);
+        Assert.Equal(new[] { all, enabled, false, enabled, enabled, enabled }, Pictures());
+    }
+
+    [Fact]
+    public async Task LogCallbackGetsCappedCopyAndEditsAreCappedAgain()
+    {
+        options.AttachLogs = true;
+        var seen = new List<string[]>();
+        options.BeforeAttachment = info =>
+        {
+            seen.Add(info.Lines!.ToArray());
+            switch (seen.Count)
+            {
+                case 1: info.Lines![0] = "edited"; break;
+                case 2: info.Lines = Enumerable.Repeat(new string('x', 3000), 501).ToList(); break;
+                case 3: info.Lines = null; break;
+                case 4: throw new Exception();
+                default: return false;
+            }
+            return true;
+        };
+        var release = new TaskCompletionSource<int>();
+        respond = () => release.Task;
+        await using var client = Open();
+        try
+        {
+            Assert.False(client.HasOptedOut());
+            for (int i = 1; i <= 599; i++) client.RecordLog($"L{i}");
+            client.RecordLog(new string('é', 3000));
+            Error(client);
+            Error(client);
+            for (int i = 0; i < 500; i++) client.RecordLog(i.ToString().PadLeft(2048));
+            Error(client);
+            Error(client);
+            Error(client);
+            Assert.Equal(Enumerable.Range(101, 499).Select(i => $"L{i}").Append(new string('é', 1024)), seen[0]);
+            Assert.Equal(seen[0], seen[1]);
+            Assert.Equal(Enumerable.Range(373, 127).Select(i => i.ToString().PadLeft(2048)), seen[2]);
+            var logs = client.Held.Values.Select(a =>
+            {
+                using var gzip = new GZipStream(new MemoryStream(a.Bytes), CompressionMode.Decompress);
+                return new StreamReader(gzip).ReadToEnd();
+            }).ToArray();
+            Assert.Contains("edited\nL102", logs[0]);
+            Assert.Equal(string.Join("\n", Enumerable.Repeat(new string('x', 2048), 127)), logs[1]);
+        }
+        finally { release.SetResult(204); }
+        await client.FlushAsync();
+        Assert.Equal(new[] { true, true, false, false, false }, Pictures());
+        Assert.Contains("duckpanel: before_attachment threw", warnings);
+    }
+
+    [Fact]
+    public async Task ScreenshotReservesLastSlotAfterNineVetoes()
+    {
+        Screenshots();
+        options.AttachLogs = true;
+        int attempts = 0;
+        options.BeforeAttachment = info => info.Kind == "log" || ++attempts == 10;
+        var release = new TaskCompletionSource<int>();
+        respond = () => release.Task;
+        await using var client = Open();
+        try
+        {
+            Assert.False(client.HasOptedOut());
+            client.RecordLog("line");
+            for (int i = 0; i < 10; i++) Error(client, i.ToString());
+            Assert.Single(shots);
+            Assert.Equal(10, client.Held.Count);
+        }
+        finally { release.SetResult(204); }
+        await client.FlushAsync();
+        Assert.Equal(Enumerable.Repeat("log", 9).Append("screenshot"), Events().Select(e =>
+            Assert.Single(Props(e).GetProperty("$attachments").EnumerateArray()).GetProperty("kind").GetString()));
+    }
+
+    [Fact]
+    public async Task LogRingRespectsConsentAndResetAcrossThreads()
+    {
+        options.AttachLogs = true;
+        await using var client = Open();
+        Assert.False(client.HasOptedOut());
+        await Task.WhenAll(Enumerable.Range(0, 4).Select(i => Task.Run(() =>
+        {
+            for (int j = 0; j < 1000; j++) client.RecordLog($"{i}-{j}");
+        })));
+        Assert.Equal(500, client.LogRing.Distinct().Count());
+        client.OptOut();
+        client.RecordLog("private");
+        client.OptIn();
+        Assert.Empty(client.LogRing);
+        client.RecordLog("new");
+        Assert.Equal("new", Assert.Single(client.LogRing));
+        client.Reset();
+        Assert.Empty(client.LogRing);
     }
 }

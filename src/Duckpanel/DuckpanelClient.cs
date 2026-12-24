@@ -169,6 +169,7 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
         if (options.AttachScreenshot && screenshotSource == null)
             Warn("duckpanel: screenshots are not available here");
         attachOn = options.AttachOn;
+        attachLogs = options.AttachLogs;
         mask = options.Mask;
         excludedScreens = options.NoScreenshotOn?.Where(name => name != null).ToArray() ?? Array.Empty<string>();
         noCaptureShown = options.NoCaptureShown;

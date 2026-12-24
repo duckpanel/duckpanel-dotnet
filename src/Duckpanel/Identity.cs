@@ -66,6 +66,7 @@ public sealed partial class DuckpanelClient
     {
         waiting.Clear();
         held.Clear();
+        lock (logRing) logRing.Clear();
         state.Pending.Clear();
         state.Outbox.Clear();
         state.Dropped = 0;
@@ -163,6 +164,7 @@ public sealed partial class DuckpanelClient
     {
         ReleaseReports();
         held.Clear();
+        lock (logRing) logRing.Clear();
         state.DistinctId = state.AnonymousId = Guid.NewGuid().ToString();
         state.Super.Clear();
         session = Guid.NewGuid().ToString();
