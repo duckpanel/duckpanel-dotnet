@@ -10,7 +10,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Duckpanel.Tests;
 
-public sealed class DeliveryTests : IAsyncLifetime
+public sealed partial class DeliveryTests : IAsyncLifetime
 {
     private readonly DirectoryInfo directory = Directory.CreateTempSubdirectory();
     private readonly ConcurrentQueue<string> warnings = new();

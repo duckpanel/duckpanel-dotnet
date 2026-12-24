@@ -23,6 +23,70 @@ public sealed partial class DuckpanelClient
     private readonly double sampleRate;
     private bool sampled;
 
+    internal double HangThreshold { get; }
+    private readonly Queue<double> screenLoads = new(60);
+    private double? lastHang;
+
+    private double ValidateHangThreshold(double ms)
+    {
+        if (!double.IsFinite(ms))
+        {
+            Warn("duckpanel: hang_threshold_ms must be finite, using 500");
+            return 500;
+        }
+        if (ms < 250) Warn("duckpanel: hang_threshold_ms clamped to 250");
+        return Math.Max(250, ms);
+    }
+
+    internal void RecordAppStart(double ms, string kind) =>
+        PostDuration(PerformanceKind.AppStart, ms, kind);
+
+    internal void RecordScreenLoad(double ms) =>
+        PostDuration(PerformanceKind.ScreenLoad, ms);
+
+    internal void RecordHang(double ms) =>
+        PostDuration(PerformanceKind.Hangs, ms);
+
+    private void PostDuration(PerformanceKind kind, double ms, string? startKind = null) => Post(() =>
+    {
+        try { RecordDuration(kind, ms, startKind); }
+        catch (Exception) { Warn("duckpanel: cannot process input"); }
+    });
+
+    private void RecordDuration(PerformanceKind kind, double ms, string? startKind)
+    {
+        if (!Measures(kind)) return;
+        if (!double.IsFinite(ms) || ms < 0)
+        {
+            Warn("duckpanel: invalid performance duration");
+            return;
+        }
+        ms = Math.Round(ms, MidpointRounding.AwayFromZero);
+        if (kind != PerformanceKind.Hangs && ms > 60000) return;
+        if (kind == PerformanceKind.AppStart)
+        {
+            RecordPerformance("$app_start", new() { ["$duration_ms"] = ms, ["$start_kind"] = startKind });
+            return;
+        }
+
+        if (ReadTimerClock() is not double now) return;
+        if (kind == PerformanceKind.ScreenLoad)
+        {
+            if (screenName == null) return;
+            while (screenLoads.Count > 0 && now - screenLoads.Peek() >= 60000) screenLoads.Dequeue();
+            if (screenLoads.Count == 60) return;
+            screenLoads.Enqueue(now);
+            RecordPerformance("$screen_load", new() { ["$duration_ms"] = ms, ["$screen_name"] = screenName });
+            return;
+        }
+
+        if (ms < HangThreshold || now - lastHang < 10000) return;
+        lastHang = now;
+        var fields = new Dictionary<string, object?> { ["$duration_ms"] = ms };
+        if (screenName != null) fields["$screen_name"] = screenName;
+        RecordPerformance("$hang", fields);
+    }
+
     private double ValidateRate(double rate)
     {
         if (!double.IsFinite(rate))

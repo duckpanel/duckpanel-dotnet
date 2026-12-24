@@ -132,3 +132,118 @@ public sealed class PerformanceTests : IDisposable
         Assert.True(Sample is >= 0 and < 1);
     }
 }
+
+public sealed partial class DeliveryTests
+{
+    private double elapsed;
+
+    private DuckpanelClient OpenRecorder()
+    {
+        options.MonotonicClock = () => elapsed;
+        options.UtcNow = () => DateTimeOffset.UnixEpoch;
+        return Open();
+    }
+
+    [Fact]
+    public async Task AppStartIgnoresSamplingAndExcludesSuperProperties()
+    {
+        options.PerformanceSampleRate = 0;
+        options.Screen = "800x600";
+        await using var c = OpenRecorder();
+        c.Register(new { plan = "pro" });
+        c.Screen("Home");
+        c.RecordScreenLoad(240);
+        c.RecordAppStart(812, "cold");
+        c.RecordAppStart(60001, "warm");
+        await c.CheckDueAsync();
+        Assert.Empty(warnings);
+        c.RecordAppStart(-1, "cold");
+        c.RecordAppStart(double.NaN, "cold");
+        await c.FlushAsync();
+        Assert.Equal(2, warnings.Count);
+        Assert.All(warnings, w => Assert.Equal("duckpanel: invalid performance duration", w));
+        var e = Assert.Single(Events());
+        Assert.Equal("$app_start", e.GetProperty("event").GetString());
+        Assert.NotNull(Session(e));
+        Assert.Equal("cold", Props(e).GetProperty("$start_kind").GetString());
+        Assert.Equal(812, Props(e).GetProperty("$duration_ms").GetInt32());
+        Assert.All(Props(e).EnumerateObject(), p => Assert.Contains(p.Name, new[] {
+            "$platform", "$os", "$os_version", "$app_version", "$device_model", "$session_id", "$start_kind", "$duration_ms" }));
+    }
+
+    [Fact]
+    public async Task ScreenLoadsNeedAScreenAndRespectTheRollingMinute()
+    {
+        await using var c = OpenRecorder();
+        c.RecordScreenLoad(10);
+        c.Screen("Home");
+        c.RecordScreenLoad(60001);
+        for (int i = 0; i < 61; i++) c.RecordScreenLoad(239.5);
+        await c.FlushAsync();
+        Assert.Empty(warnings);
+        Assert.Equal(60, Events().Length);
+        Assert.All(Events(), e =>
+        {
+            Assert.Equal("$screen_load", e.GetProperty("event").GetString());
+            Assert.Equal("Home", Props(e).GetProperty("$screen_name").GetString());
+            Assert.Equal(240, Props(e).GetProperty("$duration_ms").GetInt32());
+        });
+        elapsed += 60000;
+        c.RecordScreenLoad(240);
+        await c.FlushAsync();
+        Assert.Equal(61, Events().Length);
+    }
+
+    [Fact]
+    public async Task HangsRespectThresholdAndTenSecondLimit()
+    {
+        await using var c = OpenRecorder();
+        c.Screen("Home");
+        c.RecordHang(499);
+        c.RecordHang(600);
+        c.RecordHang(600);
+        await c.CheckDueAsync();
+        elapsed += 10000;
+        c.RecordHang(700);
+        await c.FlushAsync();
+        Assert.Equal(new[] { 600, 700 }, Events().Select(e => Props(e).GetProperty("$duration_ms").GetInt32()));
+        Assert.All(Events(), e =>
+        {
+            Assert.Equal("$hang", e.GetProperty("event").GetString());
+            Assert.Equal("Home", Props(e).GetProperty("$screen_name").GetString());
+        });
+    }
+
+    [Theory]
+    [InlineData(100, 250)]
+    [InlineData(double.NaN, 500)]
+    public async Task InvalidThresholdWarnsAndHangOmitsUnknownScreen(double thresholdMs, int expected)
+    {
+        options.HangThresholdMs = thresholdMs;
+        await using var c = OpenRecorder();
+        Assert.Equal(expected, c.HangThreshold);
+        c.RecordHang(expected - 10);
+        c.RecordHang(expected + 10);
+        await c.FlushAsync();
+        Assert.StartsWith("duckpanel: hang_threshold_ms", Assert.Single(warnings));
+        var props = Props(Assert.Single(Events()));
+        Assert.Equal(expected + 10, props.GetProperty("$duration_ms").GetInt32());
+        Assert.False(props.TryGetProperty("$screen_name", out _));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ConsentAndSwitchesDisableRecorders(bool optedOut)
+    {
+        if (!optedOut) options.Performance = new() { AppStart = false, ScreenLoad = false, Hangs = false };
+        await using var c = OpenRecorder();
+        if (optedOut) c.OptOut();
+        c.Screen("Home");
+        c.RecordAppStart(812, "cold");
+        c.RecordScreenLoad(240);
+        c.RecordHang(600);
+        await c.FlushAsync();
+        Assert.Empty(Events());
+    }
+}

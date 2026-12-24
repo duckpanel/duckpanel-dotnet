@@ -28,6 +28,9 @@ public sealed class DuckpanelOptions
     /// <summary>Share of installs, 0 to 1, that measure screen loads, frames and network calls.
     /// Drawn once per install and kept. Out-of-range values are clamped with a warning.</summary>
     public double PerformanceSampleRate { get; set; } = 1;
+
+    /// <summary>Minimum hang duration in milliseconds. Defaults to 500 and cannot be below 250.</summary>
+    public double HangThresholdMs { get; set; } = 500;
     public bool CaptureErrors { get; set; } = true;
     /// <summary>Edit an error report or return null to discard it. Values may be string,
     /// long, double, bool, null, IDictionary&lt;string, object?&gt; or IList&lt;object?&gt;.
@@ -144,6 +147,7 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
         ConsoleEnabled = options.CaptureConsole;
         performance = options.Performance?.Copy() ?? new();
         sampleRate = ValidateRate(options.PerformanceSampleRate);
+        HangThreshold = ValidateHangThreshold(options.HangThresholdMs);
         captureErrors = options.CaptureErrors;
         beforeSend = options.BeforeSend;
         environment = options.Environment;

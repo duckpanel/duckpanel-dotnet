@@ -8,7 +8,7 @@ Console.WriteLine(JsonSerializer.Serialize(new
         sdk = Sdk.Name,
         version = Sdk.Version,
         contract = "1.3",
-        capabilities = new[] { "device_info", "app_version", "dev_environment", "storage", "sync_storage", "gzip", "exceptions", "instances", "await_flush", "network" },
+        capabilities = new[] { "device_info", "app_version", "dev_environment", "storage", "sync_storage", "gzip", "exceptions", "instances", "await_flush", "network", "app_start", "screen_load", "hangs", "frames" },
         skips = new Dictionary<string, string>
         {
             ["C-PLAT-8"] = "Headless core has no shell lifecycle notifications.",
@@ -51,6 +51,10 @@ DuckpanelOptions Options(JsonElement input)
                         case "network": options.Performance.Network = enabled; break;
                     }
                 }
+                break;
+            case "hang_threshold_ms":
+                options.HangThresholdMs = property.Value.ValueKind == JsonValueKind.Number
+                    ? property.Value.GetDouble() : double.NaN;
                 break;
             case "performance_sample_rate":
                 options.PerformanceSampleRate = property.Value.ValueKind == JsonValueKind.Number
@@ -104,6 +108,23 @@ async Task<object?> Execute(string cmd, JsonElement input)
     {
         case "clock":
             Volatile.Write(ref clock, clock + input.GetProperty("advance_ms").GetDouble());
+            await client.CheckDueAsync();
+            break;
+        case "perf_start":
+            client.RecordAppStart(input.GetProperty("duration_ms").GetDouble(), Text("kind"));
+            await client.CheckDueAsync();
+            break;
+        case "perf_screen":
+            client.RecordScreenLoad(input.GetProperty("duration_ms").GetDouble());
+            await client.CheckDueAsync();
+            break;
+        case "perf_frames":
+            foreach (var duration in input.GetProperty("durations_ms").EnumerateArray())
+                client.RecordFrame(duration.GetDouble());
+            await client.CheckDueAsync();
+            break;
+        case "perf_hang":
+            client.RecordHang(input.GetProperty("duration_ms").GetDouble());
             await client.CheckDueAsync();
             break;
         case "perf_calls":
