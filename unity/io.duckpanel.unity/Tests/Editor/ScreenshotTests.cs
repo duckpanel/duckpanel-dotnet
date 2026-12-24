@@ -137,8 +137,17 @@ namespace Duckpanel.Unity.Tests
             var settings = Keep(ScriptableObject.CreateInstance<PanelSettings>());
             var doc = Keep(new GameObject("document")).AddComponent<UIDocument>();
             doc.panelSettings = settings;
-            doc.rootVisualElement.Add(new TextField());
+            var field = new TextField();
+            doc.rootVisualElement.Add(field);
+            Assert.AreSame(field, doc.rootVisualElement.Q<TextField>());
             Assert.IsNull(Screenshots.MaskRects(640, 480));
+
+            doc.rootVisualElement.Remove(field);
+            var input = new VisualElement();
+            input.AddToClassList("unity-text-input");
+            doc.rootVisualElement.Add(input);
+            Assert.IsNull(Screenshots.MaskRects(640, 480));
+            doc.rootVisualElement.Add(field);
             doc.enabled = false;
             Assert.IsEmpty(Screenshots.MaskRects(640, 480));
         }

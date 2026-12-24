@@ -33,8 +33,9 @@ namespace Duckpanel.Unity
 #endif
             foreach (var document in documents)
             {
-                if (document.isActiveAndEnabled &&
-                    document.rootVisualElement?.Q(className: "unity-text-input") != null)
+                if (!document.enabled || !document.gameObject.activeInHierarchy) continue;
+                var root = document.rootVisualElement;
+                if (root != null && (root.Q(className: "unity-text-input") != null || root.Q<TextField>() != null))
                 {
                     Reject("UI Toolkit text input");
                     return null;
