@@ -8,7 +8,7 @@ Console.WriteLine(JsonSerializer.Serialize(new
         sdk = Sdk.Name,
         version = Sdk.Version,
         contract = "1.3",
-        capabilities = new[] { "device_info", "app_version", "dev_environment", "storage", "sync_storage", "gzip", "exceptions", "instances", "await_flush", "network", "app_start", "screen_load", "hangs", "frames" },
+        capabilities = new[] { "device_info", "app_version", "dev_environment", "storage", "sync_storage", "gzip", "exceptions", "instances", "await_flush", "network", "app_start", "screen_load", "hangs", "frames", "screenshot", "logs" },
         skips = new Dictionary<string, string>
         {
             ["C-PLAT-8"] = "Headless core has no shell lifecycle notifications.",
@@ -21,6 +21,39 @@ Console.WriteLine(JsonSerializer.Serialize(new
 static void Warn(string warning) => Console.WriteLine(JsonSerializer.Serialize(new { warning }));
 
 double clock = 0;
+bool noCapture = false;
+Action<ScreenshotRequest> screenshot = request => request.Complete(null);
+
+static Action<ScreenshotRequest> ScreenshotSource(JsonElement input)
+{
+    if (!input.TryGetProperty("screenshot", out var picture) || picture.ValueKind == JsonValueKind.Null)
+        return request => request.Complete(null);
+
+    bool unavailable = input.TryGetProperty("masking", out var masking) && masking.ValueEquals("unavailable");
+    int bytes = picture.GetProperty("bytes").GetInt32();
+    int retry = picture.TryGetProperty("reencoded_bytes", out var smaller) ? smaller.GetInt32() : bytes;
+    string type = "image/" + picture.GetProperty("format").GetString();
+    return request =>
+    {
+        if (request.Mask && unavailable) request.Complete(null);
+        else request.Complete(DuckpanelClient.FitScreenshot(step => new byte[step == 0 ? bytes : retry]), type);
+    };
+}
+
+static bool TestAttachment(AttachmentInfo info)
+{
+    if (info.Kind == "screenshot") return false;
+    info.Lines = [JsonSerializer.Serialize(new
+    {
+        kind = info.Kind,
+        screen_name = info.ScreenName,
+        error_type = info.ErrorType,
+        handled = info.Handled,
+        fatal = info.Fatal,
+        count = info.Lines!.Count
+    })];
+    return true;
+}
 
 DuckpanelOptions Options(JsonElement input)
 {
@@ -28,6 +61,8 @@ DuckpanelOptions Options(JsonElement input)
     {
         StorageDirectory = Environment.GetEnvironmentVariable("DUCKPANEL_CONFORMANCE_STATE_DIR"),
         MonotonicClock = () => Volatile.Read(ref clock),
+        ScreenshotSource = request => Volatile.Read(ref screenshot)(request),
+        NoCaptureShown = () => Volatile.Read(ref noCapture),
         Logger = Warn
     };
     foreach (var property in input.EnumerateObject())
@@ -69,6 +104,12 @@ DuckpanelOptions Options(JsonElement input)
             case "app_version": options.AppVersion = property.Value.GetString(); break;
             case "release": options.Release = property.Value.GetString(); break;
             case "environment": options.Environment = property.Value.GetString()!; break;
+            case "attach_screenshot": options.AttachScreenshot = property.Value.GetBoolean(); break;
+            case "attach_logs": options.AttachLogs = property.Value.GetBoolean(); break;
+            case "attach_on" when property.Value.ValueEquals("all"): options.AttachOn = AttachOn.All; break;
+            case "no_screenshot_on": options.NoScreenshotOn = property.Value.Deserialize<string[]>(); break;
+            case "mask": options.Mask = property.Value.GetBoolean(); break;
+            case "before_attachment" when property.Value.ValueEquals("test"): options.BeforeAttachment = TestAttachment; break;
             case "capture_errors": options.CaptureErrors = property.Value.GetBoolean(); break;
         }
     }
@@ -106,6 +147,14 @@ async Task<object?> Execute(string cmd, JsonElement input)
     input.TryGetProperty("props", out var props);
     switch (cmd)
     {
+        case "attachment_source":
+            Volatile.Write(ref screenshot, ScreenshotSource(input));
+            if (input.TryGetProperty("log", out var log) && !client.HasOptedOut())
+                foreach (var entry in log.EnumerateArray()) client.RecordLog(entry.GetString()!);
+            break;
+        case "mark_no_capture":
+            Volatile.Write(ref noCapture, input.GetProperty("on").GetBoolean());
+            break;
         case "clock":
             Volatile.Write(ref clock, clock + input.GetProperty("advance_ms").GetDouble());
             await client.CheckDueAsync();
