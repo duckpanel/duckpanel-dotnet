@@ -111,6 +111,10 @@ public sealed partial class DuckpanelClient
     private readonly Func<double> monotonicClock;
     private readonly Dictionary<string, double> timers = new();
 
+    internal bool IsClosed => closed;
+
+    internal double MonotonicNow() => ReadTimerClock() ?? double.NaN;
+
     private double? ReadTimerClock()
     {
         try { return monotonicClock(); }
