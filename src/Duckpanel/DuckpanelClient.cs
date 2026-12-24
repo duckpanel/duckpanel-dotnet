@@ -218,7 +218,7 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
         storage.Append(state, item);
         snapshotDeadline = clock.ElapsedMilliseconds + 100;
         state.Pending.Enqueue(item);
-        state.Trim(limit);
+        state.Trim(limit, held.Count == 0 ? null : id => held.Remove(id));
         if (state.Pending.Count >= threshold) Build();
     }
 
@@ -303,6 +303,7 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
             saves.Clear();
 
             long next = Math.Min(summaryDeadline, Math.Min(deadline, snapshotDeadline));
+            next = Math.Min(next, CheckUploads());
             if (!sending)
             {
                 var now = closeCutoff ?? clock.ElapsedMilliseconds;
@@ -323,23 +324,33 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
             lock (commands) if (commands.Count > 0) continue;
             signal.Wait((int)Math.Clamp(next - clock.ElapsedMilliseconds, 0, int.MaxValue));
         }
+        ClearAttachments();
+        uploading?.Dispose();
         transport.Dispose();
         signal.Dispose();
     }
 
+    private static bool Retry(int status) => status is 0 or 429 or >= 500 and < 600;
+
+    private long RetryDelay(int attempts) =>
+        (long)(Math.Min(300000, 1000 * Math.Pow(2, attempts)) * (0.8 + random.NextDouble() * 0.4));
+
     private async Task AttemptAsync(Batch batch)
     {
-        bool retry = await transport.NeedsRetryAsync(batch.Body).ConfigureAwait(false);
+        var (status, answer) = await transport.BatchAsync(batch.Body, batch.Attachments.Any(held.ContainsKey)).ConfigureAwait(false);
         Post(() =>
         {
             sending = false;
             if (!state.Outbox.Contains(batch)) return;
             dirty = true;
-            if (!retry) state.Outbox.Remove(batch);
+            if (!Retry(status))
+            {
+                state.Outbox.Remove(batch);
+                Answer(batch, answer);
+            }
             else
             {
-                double delay = Math.Min(300000, 1000 * Math.Pow(2, batch.Attempts++));
-                batch.Due = clock.ElapsedMilliseconds + (long)(delay * (0.8 + random.NextDouble() * 0.4));
+                batch.Due = clock.ElapsedMilliseconds + RetryDelay(batch.Attempts++);
             }
         }, completion: true);
     }

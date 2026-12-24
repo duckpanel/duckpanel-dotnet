@@ -65,7 +65,7 @@ public sealed partial class DuckpanelClient
     private void ClearPending()
     {
         waiting.Clear();
-        held.Clear();
+        ClearAttachments();
         lock (logRing) logRing.Clear();
         state.Pending.Clear();
         state.Outbox.Clear();
@@ -163,7 +163,7 @@ public sealed partial class DuckpanelClient
     public void Reset() => Persist(() =>
     {
         ReleaseReports();
-        held.Clear();
+        ClearAttachments();
         lock (logRing) logRing.Clear();
         state.DistinctId = state.AnonymousId = Guid.NewGuid().ToString();
         state.Super.Clear();

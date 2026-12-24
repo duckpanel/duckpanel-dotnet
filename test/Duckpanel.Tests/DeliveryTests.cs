@@ -35,6 +35,16 @@ public sealed partial class DeliveryTests : IAsyncLifetime
             bodies.Enqueue(await new StreamReader(gzip).ReadToEndAsync());
             received.Release();
             ctx.Response.StatusCode = await respond();
+            if (answer != null) await ctx.Response.Body.WriteAsync(System.Text.Encoding.UTF8.GetBytes(answer()));
+        });
+        server.MapPut("/v1/attachments/{id}", async ctx =>
+        {
+            var r = ctx.Request;
+            using var body = new MemoryStream();
+            await r.Body.CopyToAsync(body);
+            uploads.Enqueue((r.Method, r.Path + r.QueryString.Value, r.Headers.Authorization.ToString(),
+                r.ContentType, r.Headers.ContentEncoding.ToString(), body.ToArray(), Environment.TickCount64));
+            ctx.Response.StatusCode = await uploadStatus(ctx.RequestAborted);
         });
         options = new() { StorageDirectory = directory.FullName, Logger = warnings.Enqueue };
     }

@@ -5,6 +5,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using JsonObject = System.Collections.Generic.Dictionary<string, object?>;
 
 namespace Duckpanel;
@@ -55,6 +56,8 @@ internal sealed class ScreenshotRequest
 
 public sealed partial class DuckpanelClient
 {
+    internal Func<int, long>? UploadDelay { get; set; }
+    internal Func<long>? AttachmentNow { get; set; }
     private readonly Action<ScreenshotRequest>? screenshotSource;
     private readonly Func<bool>? noCaptureShown;
     private readonly Func<AttachmentInfo, bool>? beforeAttachment;
@@ -63,7 +66,87 @@ public sealed partial class DuckpanelClient
     private readonly string[] excludedScreens;
     private double lastAttempt = double.NegativeInfinity;
     private readonly Dictionary<ScreenshotRequest, (JsonValue Item, long Deadline)> waiting = new();
-    private readonly Dictionary<string, (byte[] Bytes, string Type, long Captured)> held = new();
+    private readonly Dictionary<string, Attachment> held = new();
+
+    internal sealed class Attachment
+    {
+        internal byte[] Bytes = null!;
+        internal string Type = null!;
+        internal long Captured, Due;
+        internal int Attempts;
+        internal string? Token;
+    }
+
+    private long Now => AttachmentNow?.Invoke() ?? clock.ElapsedMilliseconds;
+    private CancellationTokenSource? uploading;
+    private string? uploadingId;
+
+    private void ClearAttachments()
+    {
+        held.Clear();
+        uploading?.Cancel();
+    }
+
+    private void Answer(Batch batch, string? answer)
+    {
+        if (answer != null)
+        {
+            try
+            {
+                if (Json.Read(answer) is JsonObject obj && obj.GetValueOrDefault("attachments") is List<object?> entries)
+                    foreach (var entry in entries.OfType<JsonObject>())
+                        if (entry.GetValueOrDefault("id") is string id && batch.Attachments.Contains(id)
+                            && held.TryGetValue(id, out var file)
+                            && entry.GetValueOrDefault("token") is string { Length: > 0 } token && !token.Any(char.IsControl))
+                            file.Token = token;
+            }
+            catch (FormatException) { }
+        }
+        foreach (var id in batch.Attachments)
+            if (held.TryGetValue(id, out var file) && file.Token == null) held.Remove(id);
+    }
+
+    private long CheckUploads()
+    {
+        long next = long.MaxValue;
+        if (held.Count == 0 || optedOut || closed) return next;
+        long now = Now;
+        foreach (var pair in held.ToArray())
+        {
+            var file = pair.Value;
+            long expires = file.Captured + 86400000;
+            if (expires <= now)
+            {
+                held.Remove(pair.Key);
+                if (uploadingId == pair.Key) uploading?.Cancel();
+                continue;
+            }
+            next = Math.Min(next, expires);
+            if (uploading != null || file.Token == null) continue;
+            if (file.Due > now) next = Math.Min(next, file.Due);
+            else
+            {
+                uploading = new CancellationTokenSource();
+                uploadingId = pair.Key;
+                _ = UploadAsync(pair.Key, file, uploading.Token);
+            }
+        }
+        return next;
+    }
+
+    private async Task UploadAsync(string id, Attachment file, CancellationToken cancel)
+    {
+        int status = await transport.UploadAsync(id, file.Token!, file.Type, file.Bytes, cancel).ConfigureAwait(false);
+        Post(() =>
+        {
+            uploading!.Dispose();
+            uploading = null;
+            uploadingId = null;
+            if (!held.ContainsKey(id)) return;
+            if (!Retry(status) || ++file.Attempts >= 5) held.Remove(id);
+            else file.Due = Now + (UploadDelay?.Invoke(file.Attempts - 1) ?? RetryDelay(file.Attempts - 1));
+        });
+    }
 
     internal static byte[]? FitScreenshot(Func<int, byte[]?> encode)
     {
@@ -94,7 +177,7 @@ public sealed partial class DuckpanelClient
 
     private static JsonObject ReportProps(JsonValue item) => (JsonObject)((JsonObject)item.Data!)["props"]!;
 
-    internal IReadOnlyDictionary<string, (byte[] Bytes, string Type, long Captured)> Held => held;
+    internal IReadOnlyDictionary<string, Attachment> Held => held;
     private readonly bool attachLogs;
     private readonly Queue<string> logRing = new();
     internal List<string> LogRing { get { lock (logRing) return logRing.ToList(); } }
@@ -154,7 +237,7 @@ public sealed partial class DuckpanelClient
     {
         if (bytes.Length > 5242880 - held.Values.Sum(a => a.Bytes.Length)) return;
         var id = Guid.NewGuid().ToString();
-        held.Add(id, (bytes, type, clock.ElapsedMilliseconds));
+        held.Add(id, new Attachment { Bytes = bytes, Type = type, Captured = Now });
         if (props.GetValueOrDefault("$attachments") is not List<object?> entries)
             props["$attachments"] = entries = new();
         entries.Insert(0, new JsonObject { ["id"] = id, ["kind"] = kind, ["bytes"] = bytes.Length });

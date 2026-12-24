@@ -385,4 +385,182 @@ public sealed partial class DeliveryTests
         client.Reset();
         Assert.Empty(client.LogRing);
     }
+
+    private Func<string>? answer;
+    private Func<CancellationToken, Task<int>> uploadStatus = _ => Task.FromResult(200);
+    private readonly System.Collections.Concurrent.ConcurrentQueue<(string Method, string Url, string Auth,
+        string? Type, string Encoding, byte[] Body, long At)> uploads = new();
+
+    private string AttachmentId(int index = 0) =>
+        Props(Events().First()).GetProperty("$attachments")[index].GetProperty("id").GetString()!;
+
+    private void RequestAttachment(int index = 0, string token = "ticket")
+    {
+        Screenshots();
+        respond = () => Task.FromResult(200);
+        answer = () => System.Text.Json.JsonSerializer.Serialize(new { attachments = new[] { new { id = AttachmentId(index), token } } });
+    }
+
+    private static async Task AwaitDeletion(DuckpanelClient client)
+    {
+        for (int i = 0; i < 300; i++)
+        {
+            await client.FlushAsync();
+            if (client.Held.Count == 0) return;
+            await Task.Delay(10);
+        }
+        Assert.Empty(client.Held);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task UploadOnlyRequestedAttachment(int index)
+    {
+        RequestAttachment(index);
+        options.AttachLogs = true;
+        await using var client = Open();
+        Assert.False(client.HasOptedOut());
+        client.RecordLog("line");
+        Error(client);
+        await AwaitDeletion(client);
+        var put = Assert.Single(uploads);
+        Assert.Equal("PUT", put.Method);
+        Assert.Equal($"/v1/attachments/{AttachmentId(index)}?key=a%2Bb", put.Url);
+        Assert.Equal("Bearer ticket", put.Auth);
+        Assert.Empty(put.Encoding);
+        Assert.Equal(index == 0 ? "image/jpeg" : "text/plain", put.Type);
+        if (index == 0) Assert.Equal(new byte[42], put.Body);
+        else
+        {
+            using var gzip = new GZipStream(new MemoryStream(put.Body), CompressionMode.Decompress);
+            Assert.Equal("line", await new StreamReader(gzip).ReadToEndAsync());
+        }
+    }
+
+    [Theory]
+    [InlineData(400, "ticket")]
+    [InlineData(200, null)]
+    [InlineData(200, "")]
+    [InlineData(200, "bad\ntoken")]
+    public async Task UploadRequiresSuccessfulBatchAndToken(int status, string? token)
+    {
+        RequestAttachment(token: token ?? "");
+        if (token == null) answer = () => "{}";
+        respond = () => Task.FromResult(status);
+        await using var client = Open();
+        Error(client);
+        await client.FlushAsync();
+        Assert.Empty(client.Held);
+        Assert.Empty(uploads);
+    }
+
+    [Theory]
+    [InlineData("{")]
+    [InlineData("oversized")]
+    public async Task UploadRejectsInvalidAnswer(string body)
+    {
+        RequestAttachment();
+        var valid = answer!;
+        answer = () => body == "oversized" ? valid().PadRight(65537) : body;
+        await using var client = Open();
+        Error(client);
+        await client.FlushAsync();
+        Assert.Empty(client.Held);
+        Assert.Empty(uploads);
+    }
+
+    [Theory]
+    [InlineData(409, 1)]
+    [InlineData(400, 1)]
+    [InlineData(200, 2)]
+    [InlineData(503, 5)]
+    public async Task UploadAttempts(int status, int count)
+    {
+        RequestAttachment();
+        var last = new TaskCompletionSource();
+        uploadStatus = _ =>
+        {
+            if (uploads.Count == count) last.TrySetResult();
+            return Task.FromResult(status == 200 && uploads.Count == 1 ? 503 : status);
+        };
+        await using var client = Open();
+        if (count == 5) client.UploadDelay = _ => 1;
+        Error(client);
+        await client.FlushAsync();
+        await last.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await AwaitDeletion(client);
+        Assert.Equal(count, uploads.Count);
+        if (count == 2) Assert.True(uploads.Last().At - uploads.First().At >= 790);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UploadCancelledOnConsentChangeOrReset(bool reset)
+    {
+        RequestAttachment();
+        var started = new TaskCompletionSource();
+        var aborted = new TaskCompletionSource();
+        uploadStatus = async token =>
+        {
+            started.SetResult();
+            try { await Task.Delay(Timeout.Infinite, token); }
+            finally { aborted.SetResult(); }
+            return 503;
+        };
+        await using var client = Open();
+        Error(client);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        if (reset) client.Reset(); else client.OptOut();
+        await aborted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Empty(client.Held);
+        Assert.Single(uploads);
+    }
+
+    [Fact]
+    public async Task UploadDeletedOnBatchEviction()
+    {
+        Screenshots();
+        options.MaxQueuedEvents = 100;
+        var release = new TaskCompletionSource<int>();
+        respond = () => release.Task;
+        await using var client = Open();
+        try
+        {
+            Error(client);
+            await Next();
+            Assert.Single(client.Held);
+            for (int i = 0; i < 100; i++) client.Track("event");
+            Assert.Empty(client.Held);
+        }
+        finally { release.SetResult(204); }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UploadExpiresOrIsLostOnRestart(bool expire)
+    {
+        Screenshots();
+        respond = () => Task.FromResult(503);
+        await using (var client = Open())
+        {
+            Error(client);
+            await client.FlushAsync();
+            Assert.Single(client.Held);
+            if (expire)
+            {
+                long future = 86400000 + client.Held.Values.Single().Captured;
+                client.AttachmentNow = () => future;
+                await client.FlushAsync();
+                Assert.Empty(client.Held);
+            }
+        }
+        RequestAttachment();
+        await using var restarted = Open();
+        await restarted.FlushAsync();
+        Assert.Empty(restarted.Held);
+        Assert.Empty(uploads);
+    }
 }

@@ -12,6 +12,7 @@ internal sealed class Batch
     public string Body { get; set; } = "";
     public int Count { get; set; }
     public int Attempts { get; set; }
+    internal List<string> Attachments { get; } = new();
     internal long Due { get; set; }
 }
 
@@ -28,18 +29,29 @@ internal sealed class DeliveryState
     public List<Batch> Outbox { get; set; } = new();
     public int Dropped { get; set; }
 
-    internal void Trim(int limit)
+    private static IEnumerable<string> AttachmentIds(JsonValue item)
+    {
+        if (item.Data is Dictionary<string, object?> e && e.GetValueOrDefault("event") is "$error"
+            && e.GetValueOrDefault("props") is Dictionary<string, object?> props
+            && props.GetValueOrDefault("$attachments") is List<object?> entries)
+            foreach (var entry in entries)
+                if (entry is Dictionary<string, object?> map && map.GetValueOrDefault("id") is string id)
+                    yield return id;
+    }
+
+    internal void Trim(int limit, Action<string>? delete = null)
     {
         int excess = Pending.Count + Outbox.Sum(b => b.Count) - limit;
         while (excess > 0 && Outbox.Count > 0)
         {
             Dropped += Outbox[0].Count;
             excess -= Outbox[0].Count;
+            foreach (var id in Outbox[0].Attachments) delete?.Invoke(id);
             Outbox.RemoveAt(0);
         }
         while (excess-- > 0)
         {
-            Pending.Dequeue();
+            foreach (var id in AttachmentIds(Pending.Dequeue())) delete?.Invoke(id);
             Dropped++;
         }
     }
@@ -50,7 +62,9 @@ internal sealed class DeliveryState
         {
             var events = Pending.Take(size).ToArray();
             var body = Wire.Batch(Guid.NewGuid(), events, Dropped);
-            Outbox.Add(new Batch { Body = body, Count = events.Length });
+            var batch = new Batch { Body = body, Count = events.Length };
+            foreach (var item in events) batch.Attachments.AddRange(AttachmentIds(item));
+            Outbox.Add(batch);
             Dropped = 0;
             foreach (var item in events) Pending.Dequeue();
         }
