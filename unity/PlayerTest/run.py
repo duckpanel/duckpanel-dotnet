@@ -51,7 +51,7 @@ def cleanup():
                     file.unlink()
 
 
-def build():
+def prepare_project():
     source = Path("unity/TestProject")
     settings = project / "ProjectSettings"
     settings.mkdir()
@@ -62,11 +62,14 @@ def build():
     manifest.pop("testables")
     manifest["dependencies"]["io.duckpanel.unity"] = "file:" + str(Path("unity/io.duckpanel.unity").resolve())
     (packages / "manifest.json").write_text(json.dumps(manifest))
+
+
+def build(output=app, *extra):
     editor = "/Applications/Unity/Hub/Editor/6000.7.1f1/Unity.app/Contents/MacOS/Unity"
     log = root / "build.log"
-    os.environ.update(TEST_PRODUCT=product, TEST_APP=str(app))
+    os.environ.update(TEST_PRODUCT=product, TEST_APP=str(output))
     try:
-        subprocess.run([editor, "-batchmode", "-nographics", "-quit", "-projectPath", project,
+        subprocess.run([editor, "-batchmode", "-nographics", "-quit", "-projectPath", project, *extra,
                         "-executeMethod", "PlayerTest.Build", "-logFile", log], check=True, timeout=600)
     except Exception:
         print("FAIL build", log.read_text(errors="replace")[-2200:])
@@ -81,6 +84,10 @@ class Ingest(BaseHTTPRequestHandler):
         if self.path != "/v1/batch?key=probe":
             return self.send_error(404)
         batch = json.loads(gzip.decompress(self.rfile.read(int(self.headers["Content-Length"]))))
+        if "events" not in batch:
+            self.server.invalid_batch = True
+            print("FAIL missing events in batch", list(batch))
+            return self.send_error(400)
         with events.open("a") as stream:
             for event in batch["events"]:
                 print(json.dumps(event), file=stream)
@@ -199,29 +206,32 @@ def stop(*args):
     raise SystemExit(1)
 
 
-for sig in (signal.SIGTERM, signal.SIGHUP):
-    signal.signal(sig, stop)
-failed = False
-try:
-    before = time.monotonic()
-    build()
-    print(f"Build took {time.monotonic() - before:.1f}s")
-    if il2cpp:
-        assert subprocess.check_output(["xcrun", "lipo", "-archs", app / "Contents/MacOS" / product],
-                                       text=True).strip() == "arm64"
-    with HTTPServer(("127.0.0.1", 0), Ingest) as server:
-        endpoint = f"http://127.0.0.1:{server.server_port}"
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        try:
-            for case in ("marshal", "main", "churn", "caught", "uncaught", "worker", "abort",
-                         "native-stack", "managed-stack", "hang", "kill", "disabled"):
-                try:
-                    check(case)
-                except Exception as exc:
-                    failed = True
-                    print("FAIL", case, repr(exc)[:500])
-        finally:
-            server.shutdown()
-finally:
-    cleanup()
-sys.exit(int(failed))
+if __name__ == "__main__":
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, stop)
+    failed = False
+    try:
+        before = time.monotonic()
+        prepare_project()
+        build()
+        print(f"Build took {time.monotonic() - before:.1f}s")
+        if il2cpp:
+            assert subprocess.check_output(["xcrun", "lipo", "-archs", app / "Contents/MacOS" / product],
+                                           text=True).strip() == "arm64"
+        with HTTPServer(("127.0.0.1", 0), Ingest) as server:
+            endpoint = f"http://127.0.0.1:{server.server_port}"
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                for case in ("marshal", "main", "churn", "caught", "uncaught", "worker", "abort",
+                             "native-stack", "managed-stack", "hang", "kill", "disabled"):
+                    try:
+                        check(case)
+                    except Exception as exc:
+                        failed = True
+                        print("FAIL", case, repr(exc)[:500])
+            finally:
+                server.shutdown()
+            failed |= getattr(server, "invalid_batch", False)
+    finally:
+        cleanup()
+    sys.exit(int(failed))
