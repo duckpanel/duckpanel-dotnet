@@ -31,7 +31,11 @@ internal sealed class HangWatchdog : IDisposable
     }
 
     internal void Beat() => Volatile.Write(ref beat, clock());
-    internal void Pause() => paused = true;
+    internal void Pause()
+    {
+        paused = true;
+        client.DiscardHang();
+    }
     internal void Resume()
     {
         Volatile.Write(ref beat, double.NaN);
@@ -111,6 +115,13 @@ public sealed partial class DuckpanelClient
         double ms = Convert.ToDouble(data["ms"], CultureInfo.InvariantCulture);
         if (double.IsFinite(ms) && ms > 0) ReportHang(stack, context, time, ms, true);
     }
+
+    internal void DiscardHang() => Persist(() =>
+    {
+        if (hang == null) return;
+        hang = null;
+        DeleteNative("hang.json");
+    }, eventOnly: true);
 
     private void FinishHang(double ms)
     {

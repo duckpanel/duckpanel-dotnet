@@ -2,13 +2,33 @@ namespace Duckpanel.Tests;
 
 public sealed partial class DeliveryTests
 {
-    private static void SaveHang(DuckpanelClient client)
+    private void SaveHang(DuckpanelClient client, bool pause = false)
     {
         double now = 0;
         using var watch = new HangWatchdog(client, () => now, () => false);
         watch.Beat();
         now = 2000;
         watch.Poll();
+        if (pause)
+        {
+            Assert.True(File.Exists(Saved));
+            watch.Pause();
+            Assert.False(File.Exists(Saved));
+        }
+    }
+
+    [Fact]
+    public async Task PauseDiscardsSampledHangBeforeRestart()
+    {
+        options.NativeSampler = () => Header + Stack;
+        await using (var client = Open())
+            SaveHang(client, pause: true);
+
+        await using var next = Open();
+        next.RecoverNative();
+        await next.FlushAsync();
+        Assert.Empty(Events());
+        Assert.False(File.Exists(Saved));
     }
 
     [Theory]
