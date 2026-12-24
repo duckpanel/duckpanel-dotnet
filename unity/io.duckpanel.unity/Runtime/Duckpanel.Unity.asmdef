@@ -1,1 +1,13 @@
-{"name": "Duckpanel.Unity"}
+{
+  "name": "Duckpanel.Unity",
+  "references": ["UnityEngine.UI", "Unity.TextMeshPro"],
+  "versionDefines": [
+    { "name": "com.unity.ugui", "expression": "1.0.0", "define": "DUCKPANEL_UGUI" },
+    { "name": "com.unity.ugui", "expression": "2.0.0", "define": "DUCKPANEL_TMP" },
+    { "name": "com.unity.textmeshpro", "expression": "1.0.0", "define": "DUCKPANEL_TMP" },
+    { "name": "com.unity.modules.screencapture", "expression": "1.0.0", "define": "DUCKPANEL_SCREENCAPTURE" },
+    { "name": "com.unity.modules.uielements", "expression": "1.0.0", "define": "DUCKPANEL_UITK" },
+    { "name": "com.unity.modules.ui", "expression": "1.0.0", "define": "DUCKPANEL_UI" },
+    { "name": "com.unity.modules.imageconversion", "expression": "1.0.0", "define": "DUCKPANEL_IMAGECONVERSION" }
+  ]
+}

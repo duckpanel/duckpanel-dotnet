@@ -2,6 +2,10 @@
   "dependencies": {
     "io.duckpanel.unity": "file:../../io.duckpanel.unity",
     "com.unity.test-framework": "1.9.0",
+    "com.unity.ugui": "2.7.0",
+    "com.unity.modules.screencapture": "1.0.0",
+    "com.unity.modules.imageconversion": "1.0.0",
+    "com.unity.modules.uielements": "1.0.0",
     "com.unity.modules.unitywebrequest": "1.0.0"
   },
   "testables": ["io.duckpanel.unity"]

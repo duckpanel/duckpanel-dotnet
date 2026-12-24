@@ -23,7 +23,7 @@ for mode in ("EditMode", "PlayMode"):
     results.unlink(missing_ok=True)
     log.unlink(missing_ok=True)
     with subprocess.Popen([
-        editor, "-batchmode", "-nographics", "-projectPath", str(Path.cwd() / "unity/TestProject"),
+        editor, "-batchmode", *(["-nographics"] if mode == "PlayMode" else []), "-projectPath", str(Path.cwd() / "unity/TestProject"),
         "-runTests", "-testPlatform", mode, "-testResults", str(results), "-logFile", str(log)
     ]) as process:
         try:
@@ -46,11 +46,13 @@ for mode in ("EditMode", "PlayMode"):
         output = log.read_text(errors="replace") if log.exists() else ""
         if re.search(r"no valid unity (editor )?license|no valid license|license activation failed", output, re.I):
             print(f"SKIP Unity {mode}: Editor licence unavailable (see {log})")
-            sys.exit(0)
+            sys.exit(1 if mode == "EditMode" else 0)
         sys.exit("\n".join(output.splitlines()[-60:]) or f"Unity {mode}: missing results")
 
     run = ET.parse(results).getroot()
     print(f"Unity {mode}:", run.attrib)
+    if mode == "EditMode" and run.find(".//test-case[@name='MasksRealPixels'][@result='Passed']") is None:
+        sys.exit("Unity EditMode: MasksRealPixels did not pass")
     if status or run.get("result") != "Passed" or not int(run.get("passed", 0)) or int(run.get("failed", 0)):
         sys.exit(1)
 PY
