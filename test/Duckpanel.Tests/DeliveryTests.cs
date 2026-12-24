@@ -887,4 +887,111 @@ public sealed class DeliveryTests : IAsyncLifetime
         Assert.Equal("[42,null,true,1.25,\"ok\"]", Props(Assert.Single(Events())).GetProperty("$context").GetProperty("edited").GetRawText());
         Assert.StartsWith("duckpanel: ", Assert.Single(warnings));
     }
+
+    [Fact]
+    public async Task SummariesShareFirstMeasurementDeadline()
+    {
+        double ms = 123;
+        options.MonotonicClock = () => ms;
+        await using var c = Open();
+        foreach (var value in new[] { 3, 4, 5, 16, 17, 18, 700, 701, 2001 }) c.RecordFrame(value);
+        await c.CheckDueAsync();
+        ms += 59999;
+        c.Screen("home");
+        c.RecordFrame(4.5);
+        c.RecordCall("/", "get", 10, 499);
+        c.RecordCall("/", "GET", 11, 500);
+        c.RecordCall("/", "get", 30001, null);
+        c.RecordCall("/", "post", 5, 200);
+        await c.CheckDueAsync();
+        await c.FlushAsync();
+        Assert.Empty(bodies);
+        ms++;
+        await c.CheckDueAsync();
+        await c.FlushAsync();
+        var events = Events();
+        Assert.Equal(4, events.Length);
+        Assert.All(events, e => Assert.False(Props(e).TryGetProperty("$session_id", out _)));
+        JsonElement Find(string name, string key, string value) =>
+            Props(events.Single(e => e.GetProperty("event").GetString() == name && Props(e).GetProperty(key).GetString() == value));
+        var get = Find("$network_stats", "$method", "GET");
+        var post = Find("$network_stats", "$method", "POST");
+        Assert.Equal("/", get.GetProperty("$endpoint").GetString());
+        Assert.Equal(2, get.GetProperty("$failed").GetInt32());
+        Assert.Equal(0, post.GetProperty("$failed").GetInt32());
+        static int[] Counts(JsonElement props) => props.GetProperty("$buckets").Deserialize<int[]>()!;
+        Assert.Equal(new[] { 2, 1, 0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1 }, Counts(Find("$frame_stats", "$scene", "unknown")));
+        Assert.Equal(1, Counts(Find("$frame_stats", "$scene", "home"))[1]);
+        Assert.Equal(new[] { 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }, Counts(get));
+        Assert.Equal(new[] { 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, Counts(post));
+    }
+
+    [Fact]
+    public async Task SummaryCapsKeepFirstNames()
+    {
+        await using (var c = Open())
+        {
+            for (int i = 0; i < 11; i++)
+            {
+                c.Screen($"s{i}");
+                c.RecordFrame(1);
+            }
+            for (int i = 0; i < 51; i++) c.RecordCall($"/{i}", "get", 1, null);
+        }
+        var props = Events().Select(Props).ToArray();
+        string[] Names(string key) => props.Where(p => p.TryGetProperty(key, out _)).Select(p => p.GetProperty(key).GetString()!).Order().ToArray();
+        Assert.Equal(Enumerable.Range(0, 10).Select(i => $"s{i}").Append("other").Order(), Names("$scene"));
+        Assert.Equal(Enumerable.Range(0, 50).Select(i => $"/{i}").Append("other").Order(), Names("$endpoint"));
+        Assert.Equal("OTHER", props.Single(p => p.TryGetProperty("$endpoint", out var e) && e.GetString() == "other").GetProperty("$method").GetString());
+    }
+
+    [Fact]
+    public async Task SummaryBackgroundAndClosePreserveSessionTimeout()
+    {
+        var now = DateTimeOffset.UnixEpoch;
+        options.UtcNow = () => now;
+        await using (var c = Open())
+        {
+            c.Track("before");
+            now = now.AddMinutes(25);
+            c.RecordFrame(-1);
+            c.RecordFrame(double.NaN);
+            c.RecordCall("/", "get", double.PositiveInfinity, null);
+            c.RecordFrame(1);
+            c.SaveAndFlush();
+            await c.FlushAsync();
+            Assert.Equal(2, Events().Length);
+            now = now.AddMinutes(6);
+            c.Track("after");
+            c.RecordFrame(2);
+            c.Reset();
+        }
+        Assert.Equal(3, warnings.Count(w => w.StartsWith("duckpanel: ")));
+        var events = Events();
+        Assert.Equal(new[] { "before", "$frame_stats", "after", "$frame_stats" }, events.Select(e => e.GetProperty("event").GetString()));
+        Assert.NotEqual(Props(events[0]).GetProperty("$session_id").GetString(), Props(events[2]).GetProperty("$session_id").GetString());
+    }
+
+    [Theory]
+    [InlineData(true, 0)]
+    [InlineData(false, 1)]
+    [InlineData(true, 1)]
+    public async Task SummaryCollectionRespectsSwitchesSamplingAndOptOut(bool enabled, double rate)
+    {
+        options.Performance.Frames = options.Performance.Network = enabled;
+        options.PerformanceSampleRate = rate;
+        await using (var c = Open())
+        {
+            c.RecordFrame(1);
+            c.RecordCall("/", "get", 2, null);
+            if (enabled && rate == 1)
+            {
+                c.OptOut();
+                c.RecordFrame(1);
+                c.RecordCall("/", "get", 2, null);
+                c.OptIn();
+            }
+        }
+        Assert.Empty(bodies);
+    }
 }

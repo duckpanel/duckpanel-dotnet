@@ -194,7 +194,7 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
     public void Flush() => Post(Build);
 
     // Background callbacks must wait for the outbox write, but never for HTTP.
-    internal void SaveAndFlush() => Persist(Build);
+    internal void SaveAndFlush() => Persist(() => { EndWindow(); Build(); });
 
     public Task FlushAsync()
     {
@@ -208,7 +208,7 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
         {
             if (!closed)
             {
-                Post(() => { Build(); closeCutoff = clock.ElapsedMilliseconds; });
+                Post(() => { EndWindow(); Build(); closeCutoff = clock.ElapsedMilliseconds; });
                 closed = true;
             }
         }
@@ -253,6 +253,7 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
                 }
                 command();
             }
+            long summaryDeadline = CheckWindow();
             if (clock.ElapsedMilliseconds >= deadline) Build();
             if (dirty || clock.ElapsedMilliseconds >= snapshotDeadline)
             {
@@ -263,7 +264,7 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
             foreach (var saved in saves) saved.TrySetResult(true);
             saves.Clear();
 
-            long next = Math.Min(deadline, snapshotDeadline);
+            long next = Math.Min(summaryDeadline, Math.Min(deadline, snapshotDeadline));
             if (!sending)
             {
                 var now = closeCutoff ?? clock.ElapsedMilliseconds;

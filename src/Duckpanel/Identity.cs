@@ -112,6 +112,7 @@ public sealed partial class DuckpanelClient
         if (value)
         {
             timers.Clear();
+            ClearWindow();
             ClearPending();
         }
     });
