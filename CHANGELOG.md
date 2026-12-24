@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Measure custom timings with `Time` and `TimeEnd`. `Track` now refuses the SDK’s
+  reserved performance event names.
+- Set the current screen with `Screen` and normalize paths with `RouteName`.
+  Error reports include `$mechanism` and, when known, `$screen_name`.
+- Stack frames omit unknown source fields. When source locations are unavailable,
+  `dotnet` frames can reference `$modules` for symbolication.
+- Configure performance collection with `Performance` and `PerformanceSampleRate`.
+
 ## 0.1.0 (2026-12-21)
 
 - The .NET Standard 2.1 core supports gzip delivery, offline storage and

@@ -7,7 +7,7 @@ Console.WriteLine(JsonSerializer.Serialize(new
     {
         sdk = Sdk.Name,
         version = Sdk.Version,
-        contract = "1.2",
+        contract = "1.3",
         capabilities = new[] { "device_info", "app_version", "dev_environment", "storage", "sync_storage", "gzip", "exceptions", "instances", "await_flush" },
         skips = new Dictionary<string, string>
         {
@@ -20,17 +20,38 @@ Console.WriteLine(JsonSerializer.Serialize(new
 
 static void Warn(string warning) => Console.WriteLine(JsonSerializer.Serialize(new { warning }));
 
-static DuckpanelOptions Options(JsonElement input)
+double clock = 0;
+
+DuckpanelOptions Options(JsonElement input)
 {
     var options = new DuckpanelOptions
     {
         StorageDirectory = Environment.GetEnvironmentVariable("DUCKPANEL_CONFORMANCE_STATE_DIR"),
+        MonotonicClock = () => Volatile.Read(ref clock),
         Logger = Warn
     };
     foreach (var property in input.EnumerateObject())
     {
         switch (property.Name)
         {
+            case "performance":
+                foreach (var flag in property.Value.EnumerateObject())
+                {
+                    bool enabled = flag.Value.ValueKind != JsonValueKind.False;
+                    switch (flag.Name)
+                    {
+                        case "app_start": options.Performance.AppStart = enabled; break;
+                        case "screen_load": options.Performance.ScreenLoad = enabled; break;
+                        case "hangs": options.Performance.Hangs = enabled; break;
+                        case "frames": options.Performance.Frames = enabled; break;
+                        case "network": options.Performance.Network = enabled; break;
+                    }
+                }
+                break;
+            case "performance_sample_rate":
+                options.PerformanceSampleRate = property.Value.ValueKind == JsonValueKind.Number
+                    ? property.Value.GetDouble() : double.NaN;
+                break;
             case "endpoint": options.Endpoint = property.Value.GetString(); break;
             case "flush_at": options.FlushAt = property.Value.GetInt32(); break;
             case "flush_interval_ms": options.FlushInterval = TimeSpan.FromMilliseconds(property.Value.GetDouble()); break;
@@ -46,7 +67,7 @@ static DuckpanelOptions Options(JsonElement input)
     return options;
 }
 
-static async Task<object?> Execute(string cmd, JsonElement input)
+async Task<object?> Execute(string cmd, JsonElement input)
 {
     string Text(string key) => input.GetProperty(key).GetString()!;
     switch (cmd)
@@ -62,6 +83,7 @@ static async Task<object?> Execute(string cmd, JsonElement input)
         case "init":
             DuckpanelClient.Init(Text("key"), Options(input.GetProperty("options")));
             return null;
+        case "route_name": return DuckpanelClient.RouteName(Text("route"));
         case "ttl_days":
             return Ttl.Parse(input.GetProperty("ttl"))?.DaysAt(
                 DateTimeOffset.FromUnixTimeMilliseconds(input.GetProperty("time_ms").GetInt64()));
@@ -75,6 +97,23 @@ static async Task<object?> Execute(string cmd, JsonElement input)
     input.TryGetProperty("props", out var props);
     switch (cmd)
     {
+        case "clock":
+            Volatile.Write(ref clock, clock + input.GetProperty("advance_ms").GetDouble());
+            await client.CheckDueAsync();
+            break;
+        case "screen":
+            client.Screen(Text("name"));
+            await client.CheckDueAsync();
+            break;
+        case "route":
+            client.Screen(DuckpanelClient.RouteName(Text("path")));
+            await client.CheckDueAsync();
+            break;
+        case "time":
+            client.Time(Text("name"));
+            await client.CheckDueAsync();
+            break;
+        case "time_end": client.TimeEnd(Text("name"), props.ValueKind == JsonValueKind.Undefined ? null : props); break;
         case "track":
             client.Track(Text("event"), props.ValueKind == JsonValueKind.Undefined ? null : props,
                 input.TryGetProperty("options", out var options) && options.TryGetProperty("ttl", out var ttl) ? ttl : null);
@@ -91,7 +130,11 @@ static async Task<object?> Execute(string cmd, JsonElement input)
         case "opt_in": client.OptIn(); break;
         case "has_opted_out": return client.HasOptedOut();
         case "capture_error":
-            client.CaptureError(new Exception(Text("message")), input.TryGetProperty("context", out var context) ? context : null);
+            var error = new Exception(Text("message"));
+            if (input.TryGetProperty("unhandled", out var unhandled) && unhandled.ValueKind == JsonValueKind.True)
+                client.CaptureUnhandled(error, fatal: false);
+            else
+                client.CaptureError(error, input.TryGetProperty("context", out var context) ? context : null);
             break;
         case "background":
         case "flush": await client.FlushAsync(); break;

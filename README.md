@@ -108,6 +108,13 @@ can run at once. Timings over 24 hours and events with caller keys starting with
 Timings use the client’s default lifetime and omit registered properties and error breadcrumbs.
 Opting out clears running timers. Resetting identity keeps them.
 
+## Performance options
+
+Use `DuckpanelOptions.Performance` to switch off `AppStart`, `ScreenLoad`, `Hangs`, `Frames` or
+`Network`. All default to true. `PerformanceSampleRate` (0 to 1, default 1) samples screen loads,
+frames and network calls using a random value saved per installation. The headless core has no
+automatic collectors. These settings leave custom timings unchanged.
+
 ## Screens
 
 Call `client.Screen("Order details")` when the view changes. The SDK adds the name to the error trail
@@ -142,7 +149,7 @@ catch (Exception error)
 
 ## Conformance
 
-Meets duckpanel contract 1.2. See the [rule report](https://github.com/duckpanel/duckpanel-dotnet/blob/main/docs/conformance/contract-1.2.txt).
+Meets duckpanel contract 1.3. See the [rule report](https://github.com/duckpanel/duckpanel-dotnet/blob/main/docs/conformance/contract-1.3.txt).
 The headless core has no shell lifecycle callbacks or browser beacons.
 Automatic error hooks require native tests.
 
