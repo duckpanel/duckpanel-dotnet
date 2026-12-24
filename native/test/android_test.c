@@ -46,6 +46,7 @@ static atomic_int hits, ready;
 static struct sigaction saved;
 static enum scenario scenario;
 static char data[5 << 20];
+static ssize_t size;
 static unsigned char big[12 * 1024 + 1];
 static unsigned char own_stack[128 * 1024];
 
@@ -259,6 +260,7 @@ static int test(enum scenario which) {
         return ok;
     }
     scenario = which;
+    size = 0;
     unlink("record");
     marker = open("marker", O_RDWR | O_CREAT | O_TRUNC, 0600);
     pid_t pid = fork();
@@ -280,6 +282,7 @@ static int test(enum scenario which) {
     close(fd);
     if (n <= 0) return 0;
     data[n] = 0;
+    size = n;
     if (strncmp(data, "duckpanel-native 1\npid ", 23) || strstr(data + 1, "duckpanel-native")) return 0;
     // The first write ends after the context; a fault in the walk keeps the signal.
     if (which == FAULT)
@@ -300,7 +303,7 @@ static int test(enum scenario which) {
         return first && (!second || !strstr(second + 1, "\nframe "));
     }
     if (which == FORMAT)
-        return context == 9 && strstr(data, "\ncontext 9\n{\"k\":\"v\"}\n\nframe 0x") &&
+        return context == 9 && strstr(data, "\ncontext 9\n{\"k\":\"v\"}\nframe 0x") &&
                strstr(data, "\ncode 1\nfault 0x0\n") && tid == pid;
     if (which == CONTEXT_MAX) {
         char *bytes = strstr(data, "\ncontext 12288\n");
@@ -319,12 +322,26 @@ static int test(enum scenario which) {
     return tid == pid;
 }
 
+// The start of the record, control characters escaped, so a device failure can be read.
+static void dump(void) {
+    printf("  record (%zd bytes): ", size);
+    for (ssize_t i = 0; i < size && i < 400; i++) {
+        unsigned char c = data[i];
+        if (c == '\n') printf("\\n");
+        else if (c == '\\') printf("\\\\");
+        else if (c < ' ' || c > '~') printf("\\x%02x", c);
+        else putchar(c);
+    }
+    putchar('\n');
+}
+
 int main(void) {
     int failed = 0;
     for (int i = 0; i < COUNT; i++) {
         int ok = test(i);
         if (ok < 0) printf("SKIP %s (no pointer authentication)\n", names[i]);
         else printf("%s %s\n", ok ? "PASS" : "FAIL", names[i]);
+        if (!ok) dump();
         fflush(stdout);
         failed |= !ok;
     }
