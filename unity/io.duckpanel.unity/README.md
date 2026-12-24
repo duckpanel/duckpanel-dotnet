@@ -205,28 +205,36 @@ samples scene loads, frames and network calls per installation.
 ## Native crashes
 
 Install the Unity package from OpenUPM or choose **Add package from tarball**.
-A Git URL is unsupported. Git lacks both `Duckpanel.dll` and `libduckpanel.dylib`.
-Without the dylib, the SDK warns once (`duckpanel: native crash capture unavailable`)
+A Git URL is unsupported. Git lacks `Duckpanel.dll`, `libduckpanel.dylib` and
+`Plugins/iOS/duckpanel_native.c`.
+Without the dylib, a macOS player warns once (`duckpanel: native crash capture unavailable`)
 and continues without native capture or hang errors.
+Without the C source, an iOS build fails to link with undefined `dp_` symbols.
 
-On macOS players, the plugin records SIGSEGV, SIGBUS, SIGILL, SIGFPE,
+On macOS and iOS players, the plugin records SIGSEGV, SIGBUS, SIGILL, SIGFPE,
 SIGTRAP, SIGABRT and SIGSYS. The SDK reports the crash on the next launch.
-On Mono, a managed null reference never becomes a native report.
+A managed null reference never becomes a native report, on Mono or IL2CPP.
 Unity logs uncaught exceptions and the managed hook reports them.
 A debugger can intercept a signal. Test crashes with the debugger detached.
 A crash reporter installed later can replace the handler. Duckpanel misses
 the crash unless that reporter forwards the signal.
 
 Native crashes and hangs include no screenshot or game log.
-Native capture does not yet support iOS, Android, Windows or Linux.
+Native capture does not yet support Android, Windows or Linux.
+
+iOS is tested in the simulator only, not yet on a device.
+iOS players store pending reports under `Application.persistentDataPath`,
+which is the app's Documents folder. If the app shares its Documents folder in Files,
+users can see the `duckpanel` folder there.
 
 The error's message is sent as it is. To remove anything private from it, edit `$error_message` in `BeforeSend`.
 
 ## Hang errors
 
-On macOS players only, the SDK samples the main thread after
+On macOS and iOS players, the SDK samples the main thread after
 `HangErrorMs` (default 2000 ms). It skips sampling under a debugger.
-Mono supplies method names on the device.
+Mono supplies method names on the device. Under IL2CPP, which iOS always uses,
+hang stacks contain native frames only.
 If the game resumes, the SDK reports a nonfatal `Hang`.
 If the player dies during the freeze, the next launch reports a fatal
 `Hang` unless a native crash takes precedence.
@@ -236,7 +244,7 @@ Set `Performance.Hangs = false` to stop both.
 
 ## Readable native crashes
 
-IL2CPP is tested on macOS arm64. Crash and hang reports contain only
+IL2CPP is tested on macOS arm64 and in the iOS simulator. Crash and hang reports contain only
 native frames under IL2CPP. There are no method names on the device.
 Duckpanel names game methods only after the build step uploads `GameAssembly.dSYM`.
 
@@ -252,9 +260,31 @@ about 370 MB per build.
 Without a token, the build skips uploads. Set `DUCKPANEL_UPLOAD_SYMBOLS=false`
 to skip them even with a token. Upload failures warn and the build continues.
 
+### iOS
+
+Unity cannot upload iOS symbols itself, because Xcode creates the dSYMs.
+When `DUCKPANEL_UPLOAD_TOKEN` is set in the Unity build environment and
+`DUCKPANEL_UPLOAD_SYMBOLS` is not `false`, the iOS build adds a Run Script phase
+named **Upload dSYMs to duckpanel** to the `Unity-iPhone` target. It copies
+`Duckpanel/upload-symbols.sh` into the Xcode project. The phase runs that script with
+`DUCKPANEL_URL` (or the default), quoted in the phase. Otherwise the build adds nothing.
+
+- The token is never written into the Xcode project, a file or the build log.
+  The phase reads `DUCKPANEL_UPLOAD_TOKEN` from Xcode's environment when Xcode builds,
+  so start Xcode or `xcodebuild` from an environment that has it.
+- `DUCKPANEL_UPLOAD_SYMBOLS=false` turns the upload off both when Unity builds and when Xcode builds.
+- Without a token in Xcode's environment, the phase logs one line and uploads nothing.
+- The phase only sends dSYMs to its URL and never fails the build.
+- Debug configurations usually create no dSYMs. Upload from Release builds.
+- Building again into the same Xcode project keeps the existing phase and its URL.
+  To change the URL, remove the phase and build again.
+- The phase does not work when **User Script Sandboxing** is on. Turn it off for the
+  `Unity-iPhone` target, or upload with the duckpanel CLI.
+- To remove the upload, delete the phase in Xcode, or set `DUCKPANEL_UPLOAD_SYMBOLS=false`.
+
 ## Exit records
 
-macOS has no exit records.
+macOS and iOS players have no exit records.
 
 ## Development
 

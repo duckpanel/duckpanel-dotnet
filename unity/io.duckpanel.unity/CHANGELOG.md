@@ -6,8 +6,8 @@
   the name as a string, or the number as text for an unnamed value.
 
 - **Fixed** — Unity dropped events when managed code stripping was Low, Medium or High.
-  In Unity 6, the default levels (Minimal for IL2CPP and Disabled for Mono)
-  were unaffected. Earlier Unity versions may default to Low. Check Player
+  In Unity 6 and 2022.3, the default levels (Minimal for IL2CPP and Disabled for Mono)
+  were unaffected. Other versions were not checked. Check Player
   Settings → Managed Stripping Level or use the workaround below.
   The package now keeps the Duckpanel assembly and the game's anonymous types.
   This also prevents anonymous event properties from disappearing at Medium or High.
@@ -20,6 +20,12 @@
 - Unity IL2CPP is tested on macOS arm64. Crash and hang frames are native only,
   with no method names on the device. Duckpanel names game methods only after
   the build step uploads `GameAssembly.dSYM`.
+
+- **Notable** — iOS players now report native crashes on the next launch, and hang errors.
+  The package ships the plugin as C source in `Plugins/iOS`. iOS is tested in the simulator only.
+- iOS builds add an Xcode Run Script phase that uploads the build's dSYMs when
+  `DUCKPANEL_UPLOAD_TOKEN` is set. The token is read from Xcode's environment and is never written to the project.
+- A UnityPlayer.dSYM found in several folders is uploaded once.
 
 - **Notable** — Unity now includes a universal macOS plugin that reports native player crashes on the next launch.
 - Set `HangErrorMs` to control hang errors in macOS players. It defaults to 2000 ms. Zero disables hang errors.
