@@ -6,8 +6,10 @@ namespace Duckpanel.Tests;
 public class WireTests
 {
     private static readonly string Root = Path.Combine(AppContext.BaseDirectory, "../../../../../");
-    private static readonly string Fixtures = Path.Combine(Root, ".cache",
-        "sdk-contract-" + File.ReadAllText(Path.Combine(Root, "CONTRACT_VERSION")).Trim(), "fixtures");
+    private static readonly string Fixtures = Environment.GetEnvironmentVariable("DUCKPANEL_CONTRACT") is { Length: > 0 } contract
+        ? Path.Combine(contract, "fixtures")
+        : Path.Combine(Root, ".cache",
+            "sdk-contract-" + File.ReadAllText(Path.Combine(Root, "CONTRACT_VERSION")).Trim(), "fixtures");
 
     [Fact]
     public void BuildsContractRequests()
@@ -18,7 +20,8 @@ public class WireTests
         {
             var body = JsonNode.Parse(File.ReadAllText(file))!.AsObject();
             Assert.Equal(Wire.Path("test"), body["_url"]!.GetValue<string>());
-            body.Remove("_url");
+            foreach (var key in body.Select(pair => pair.Key).Where(key => key.StartsWith('_')).ToArray())
+                body.Remove(key);
             var sdk = body["sdk"]!;
             sdk["name"] = Sdk.Name;
             sdk["version"] = Sdk.Version;
