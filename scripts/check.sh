@@ -4,6 +4,17 @@ cd "$(dirname "$0")/.."
 
 ./scripts/format-check.sh
 ./scripts/lint.sh
+ndk=${ANDROID_NDK_HOME:-$HOME/Library/Android/sdk/ndk/27.1.12297006}
+set -- "$ndk"/toolchains/llvm/prebuilt/*/bin/clang
+if [ -x "$1" ]; then
+    for target in aarch64-linux-android24 armv7a-linux-androideabi24 x86_64-linux-android24; do
+        "$1" --target="$target" -std=c11 -Wall -Wextra -Werror -O2 -fno-omit-frame-pointer \
+            -c native/duckpanel_native.c -o /dev/null
+    done
+    echo "android compile: ok"
+else
+    echo "SKIP android compile: no NDK"
+fi
 ./scripts/test.sh
 ./scripts/audit.sh
 ./scripts/conformance.sh

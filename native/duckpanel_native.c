@@ -380,4 +380,263 @@ int dp_sample_main(char *out, int cap) {
     frames(&b, &stack, mono);
     return b.len < cap ? b.len : 0;
 }
+#elif defined(__ANDROID__)
+#define _GNU_SOURCE
+#include <fcntl.h>
+#include <signal.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <time.h>
+#include <ucontext.h>
+#include <unistd.h>
+
+// Everything the handler calls is async-signal-safe: no allocation, no locks, no stdio.
+static const int signals[] = {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT, SIGTRAP, SIGSYS};
+#define COUNT (sizeof(signals) / sizeof(signals[0]))
+static struct sigaction previous[NSIG], default_action;
+static int fd = -1, channel[2] = {-1, -1};
+static _Thread_local unsigned char alt[64 * 1024];
+static _Thread_local stack_t old_stack;
+static _Thread_local int installed_stack;
+
+static atomic_int owner, finished;
+static atomic_uint sequence;
+static struct context {
+    atomic_uint length;
+    atomic_uchar bytes[12 * 1024];
+} contexts[2];
+_Static_assert(ATOMIC_INT_LOCK_FREE == 2 && ATOMIC_CHAR_LOCK_FREE == 2, "lock-free handler");
+static char record[32 * 1024], maps[4096];
+#ifdef DP_TEST
+int dp_fault;
+#endif
+
+// Removes arm64 pointer authentication bits. xpaclri is a NOP on CPUs without them and keeps
+// the top byte, which can carry a tag. User code addresses never set it, so it is cleared.
+static inline uintptr_t strip(uintptr_t value) {
+#ifdef __aarch64__
+    register uintptr_t x30 __asm__("x30") = value;
+    __asm__("hint #7" : "+r"(x30));
+    return x30 & ~(0xffull << 56);
+#else
+    return value;
+#endif
+}
+
+#ifdef DP_TEST
+uintptr_t dp_strip(uintptr_t value) {
+    return strip(value);
+}
+#endif
+
+static char *literal(char *p, const char *s) {
+    while (*s) *p++ = *s++;
+    return p;
+}
+
+static char *number(char *p, uint64_t n, unsigned base) {
+    char digits[20];
+    unsigned i = 0;
+    do {
+        digits[i++] = "0123456789abcdef"[n % base];
+        n /= base;
+    } while (n);
+    while (i) *p++ = digits[--i];
+    return p;
+}
+
+static char *field(char *p, const char *key, int64_t value) {
+    p = literal(p, key);
+    if (value < 0) *p++ = '-';
+    p = number(p, value < 0 ? 0 - (uint64_t)value : (uint64_t)value, 10);
+    *p++ = '\n';
+    return p;
+}
+
+static char *address(char *p, const char *key, uintptr_t value) {
+    p = number(literal(p, key), value, 16);
+    *p++ = '\n';
+    return p;
+}
+
+static char *context(char *p) {
+    unsigned seq = atomic_load(&sequence);
+    struct context *c = &contexts[seq & 1];
+    unsigned n = atomic_load(&c->length);
+    if (n > sizeof(c->bytes)) n = 0;
+    char *end = field(p, "context ", n);
+    for (unsigned i = 0; i < n; ++i) *end++ = atomic_load_explicit(&c->bytes[i], memory_order_relaxed);
+    atomic_thread_fence(memory_order_acquire);
+    if (seq != atomic_load(&sequence)) end = field(p, "context ", 0);
+    *end++ = '\n';
+    return end;
+}
+
+static char *frames(char *p, mcontext_t *m) {
+#if defined(__x86_64__)
+    return address(p, "frame 0x", strip(m->gregs[REG_RIP]));
+#elif defined(__i386__)
+    return address(p, "frame 0x", strip(m->gregs[REG_EIP]));
+#else
+#ifdef __aarch64__
+    uintptr_t fp = m->regs[29], sp = m->sp, lr = strip(m->regs[30]), pc = strip(m->pc);
+#else
+    uintptr_t fp = m->arm_fp, sp = m->arm_sp, lr = m->arm_lr, pc = m->arm_pc;
+#endif
+    p = address(p, "frame 0x", pc);
+    unsigned count = 1;
+    while (count < 100 && fp >= sp && fp - sp < (1u << 20) && fp % sizeof(uintptr_t) == 0) {
+        uintptr_t pair[2];
+        // Clang saves {previous fp, lr} at x29 on arm64 and r11 in ARM mode. The pipe turns a
+        // bad pointer into EFAULT instead of a second fault.
+        if (write(channel[1], (void *)fp, sizeof(pair)) != sizeof(pair) ||
+            read(channel[0], pair, sizeof(pair)) != sizeof(pair)) break;
+        pair[1] = strip(pair[1]);
+        if (lr && lr != pair[1]) {
+            p = address(p, "frame 0x", lr);
+            count++;
+        }
+        lr = 0;
+        if (!pair[1]) break;
+        p = address(p, "frame 0x", pair[1]);
+        count++;
+        if (pair[0] <= fp) break;
+        fp = pair[0];
+    }
+    return lr ? address(p, "frame 0x", lr) : p;
+#endif
+}
+
+static void capture(int pid, int tid, int sig, siginfo_t *info, ucontext_t *uc) {
+    struct timespec now = {0};
+    clock_gettime(CLOCK_REALTIME, &now);
+    char *p = literal(record, "duckpanel-native 1\n");
+    p = field(p, "pid ", pid);
+    p = field(p, "tid ", tid);
+    p = field(p, "signal ", sig);
+    p = field(p, "code ", info->si_code);
+    p = address(p, "fault 0x", (uintptr_t)info->si_addr);
+    p = field(p, "time ", (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000);
+    p = context(p);
+    // The fixed fields reach the file before the walk can fault.
+    write(fd, record, p - record);
+#ifdef DP_TEST
+    if (dp_fault) *(volatile int *)0 = 1;
+#endif
+    char *start = p;
+    p = literal(frames(p, &uc->uc_mcontext), "frames-end\n");
+    write(fd, start, p - start);
+    int input = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+    if (input < 0) return;
+    write(fd, "maps\n", 5);
+    size_t left = 4 * 1024 * 1024;
+    while (left) {
+        ssize_t n = read(input, maps, left < sizeof(maps) ? left : sizeof(maps));
+        if (n <= 0 || write(fd, maps, n) != n) break;
+        left -= n;
+    }
+    close(input);
+    write(fd, "maps-end\n", 9);
+}
+
+static void handler(int sig, siginfo_t *info, void *uc) {
+    int tid = syscall(SYS_gettid), pid = syscall(SYS_getpid), expected = 0;
+    if (atomic_compare_exchange_strong(&owner, &expected, tid)) {
+        if (fd >= 0) capture(pid, tid, sig, info, uc);
+        atomic_store(&finished, 1);
+    } else if (expected != tid) {
+        const struct timespec pause = {0, 100000000};
+        for (int i = 0; i < 10 && !atomic_load(&finished); ++i) nanosleep(&pause, NULL);
+    }
+    for (unsigned i = 0; i < COUNT; ++i) sigaction(signals[i], &previous[signals[i]], NULL);
+    struct sigaction *old = &previous[sig];
+    if (old->sa_handler != SIG_DFL && old->sa_handler != SIG_IGN) {
+        if (old->sa_flags & SA_SIGINFO) old->sa_sigaction(sig, info, uc);
+        else old->sa_handler(sig);
+    }
+    sigaction(sig, &default_action, NULL);
+    syscall(SYS_rt_tgsigqueueinfo, pid, tid, sig, info);
+}
+
+void dp_set_context(const unsigned char *json, int len) {
+    unsigned next = atomic_load(&sequence) + 1;
+    struct context *c = &contexts[next & 1];
+    if (!json || len < 0 || (unsigned)len > sizeof(c->bytes)) len = 0;
+    atomic_thread_fence(memory_order_release);
+    for (int i = 0; i < len; ++i) atomic_store_explicit(&c->bytes[i], json[i], memory_order_relaxed);
+    atomic_store(&c->length, len);
+    atomic_store(&sequence, next);
+}
+
+static void release(void) {
+    for (unsigned i = 0; i < COUNT; ++i) {
+        int sig = signals[i];
+        struct sigaction current;
+        if (!sigaction(sig, NULL, &current) && current.sa_sigaction == handler)
+            sigaction(sig, &previous[sig], NULL);
+    }
+    stack_t current;
+    if (installed_stack && !sigaltstack(NULL, &current) && current.ss_sp == alt &&
+        !sigaltstack(&old_stack, NULL)) installed_stack = 0;
+    close(channel[0]);
+    close(channel[1]);
+    channel[0] = channel[1] = -1;
+    close(fd);
+    fd = -1;
+}
+
+void dp_uninstall(void) {
+    if (fd < 0) return;
+    release();
+    dp_set_context(NULL, 0);
+}
+
+int dp_install(const char *path) {
+    if (fd >= 0) return 1;
+    if (!path || pipe2(channel, O_NONBLOCK | O_CLOEXEC)) return 0;
+    fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) {
+        close(channel[0]);
+        close(channel[1]);
+        channel[0] = channel[1] = -1;
+        return 0;
+    }
+    atomic_store(&owner, 0);
+    atomic_store(&finished, 0);
+    // Bionic gives each thread its own alternate stack. Add one only to a thread without.
+    stack_t current, stack = {.ss_sp = alt, .ss_size = sizeof(alt)};
+    if (!installed_stack) {
+        if (sigaltstack(NULL, &current)) goto fail;
+        if (current.ss_flags & SS_DISABLE) {
+            if (sigaltstack(&stack, &old_stack)) goto fail;
+            installed_stack = 1;
+        }
+    }
+    struct sigaction action = {.sa_sigaction = handler, .sa_flags = SA_SIGINFO | SA_ONSTACK};
+    for (unsigned i = 0; i < COUNT; ++i) sigaddset(&action.sa_mask, signals[i]);
+    for (unsigned i = 0; i < COUNT; ++i) {
+        int sig = signals[i];
+        if (sigaction(sig, &action, &previous[sig])) goto fail;
+    }
+    return 1;
+fail:
+    release();
+    return 0;
+}
+
+void dp_set_main(void) {}
+
+int dp_sample_main(char *out, int cap) {
+    (void)out;
+    (void)cap;
+    return 0;
+}
+
+long long dp_inode(const char *path) {
+    struct stat info;
+    return path && !stat(path, &info) ? (long long)info.st_ino : -1;
+}
 #endif
