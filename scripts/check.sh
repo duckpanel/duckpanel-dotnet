@@ -18,3 +18,4 @@ for arch in arm64 x86_64; do
     case " $archs " in *" $arch "*) ;; *) exit 1 ;; esac
 done
 ./scripts/unity-test.sh
+TEST_BACKEND=mono TEST_STRIPPING=low TEST_CASES=deliver ./scripts/unity-player-test.sh

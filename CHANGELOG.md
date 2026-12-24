@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Fixed** — Unity dropped events when managed code stripping was Low, Medium or High.
+  The defaults (Minimal for IL2CPP and Disabled for Mono) were unaffected.
+  The package now keeps Unity from stripping the Duckpanel assembly.
+  If you use 0.1.0, add `Assets/link.xml` with the following content until you update:
+  `<linker><assembly fullname="Duckpanel" preserve="all"/></linker>`
+
 - Unity IL2CPP is tested on macOS arm64. Crash and hang frames are native only,
   with no method names on the device. Duckpanel names game methods only after
   the build step uploads `GameAssembly.dSYM`.

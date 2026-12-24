@@ -71,6 +71,9 @@ def build(output=app, *extra):
     try:
         subprocess.run([editor, "-batchmode", "-nographics", "-quit", "-projectPath", project, *extra,
                         "-executeMethod", "PlayerTest.Build", "-logFile", log], check=True, timeout=600)
+        for line in log.read_text(errors="replace").splitlines():
+            if line.startswith("INFO standalone stripping"):
+                print(line)
     except Exception:
         print("FAIL build", log.read_text(errors="replace")[-2200:])
         raise
@@ -86,7 +89,7 @@ class Ingest(BaseHTTPRequestHandler):
         batch = json.loads(gzip.decompress(self.rfile.read(int(self.headers["Content-Length"]))))
         if "events" not in batch:
             self.server.invalid_batch = True
-            print("FAIL missing events in batch", list(batch))
+            print("FAIL missing events in batch", json.dumps(batch))
             return self.send_error(400)
         with events.open("a") as stream:
             for event in batch["events"]:
@@ -145,13 +148,18 @@ def check(case):
     reset_storage()
     events.write_text("")
     status = launch(case)
-    if case not in ("hang", "disabled"):
+    if case not in ("hang", "disabled", "deliver"):
         assert launch("recover") == 0, "relaunch failed"
     batch = [json.loads(line) for line in events.read_text().splitlines()]
     names = [e["event"] for e in batch]
     errors = [e["props"] for e in batch if e["event"] == "$error"]
     summary = [(e["$error_type"], e["$mechanism"], e["$fatal"]) for e in errors]
     detail = f"exit={status} errors={summary} hangs={names.count('$hang')}"
+    if case == "deliver":
+        assert status == 0, detail
+        assert any(e["event"] == "deliver_check" and e["props"].get("n") == 1 for e in batch), detail + " missing deliver_check with n=1"
+        print("PASS deliver deliver_check n=1", detail)
+        return
     assert "ready" in names, detail + " no ready event"
     if case in ("churn", "caught", "uncaught"):
         assert names.count("ready") == 2, detail + " missing launch"
@@ -209,6 +217,11 @@ def stop(*args):
 if __name__ == "__main__":
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, stop)
+    all_cases = ("marshal main churn caught uncaught worker abort native-stack managed-stack "
+                 "hang kill disabled deliver")
+    cases = os.environ.get("TEST_CASES", all_cases).split()
+    if not cases or set(cases) - set(all_cases.split()):
+        sys.exit("TEST_CASES must be a subset of " + all_cases)
     failed = False
     try:
         before = time.monotonic()
@@ -222,8 +235,7 @@ if __name__ == "__main__":
             endpoint = f"http://127.0.0.1:{server.server_port}"
             threading.Thread(target=server.serve_forever, daemon=True).start()
             try:
-                for case in ("marshal", "main", "churn", "caught", "uncaught", "worker", "abort",
-                             "native-stack", "managed-stack", "hang", "kill", "disabled"):
+                for case in cases:
                     try:
                         check(case)
                     except Exception as exc:

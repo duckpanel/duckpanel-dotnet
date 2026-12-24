@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Duckpanel;
@@ -34,6 +35,11 @@ public sealed class PlayerTest : MonoBehaviour
         bool il2cpp = Environment.GetEnvironmentVariable("TEST_BACKEND") == "il2cpp";
         PlayerSettings.SetScriptingBackend(UnityEditor.Build.NamedBuildTarget.Standalone,
             il2cpp ? ScriptingImplementation.IL2CPP : ScriptingImplementation.Mono2x);
+        var standalone = UnityEditor.Build.NamedBuildTarget.Standalone;
+        var stripping = Environment.GetEnvironmentVariable("TEST_STRIPPING");
+        if (stripping != "default")
+            PlayerSettings.SetManagedStrippingLevel(standalone, (ManagedStrippingLevel)Enum.Parse(typeof(ManagedStrippingLevel), stripping, true));
+        Debug.Log("INFO standalone stripping " + PlayerSettings.GetManagedStrippingLevel(standalone));
         if (il2cpp)
         {
             // The macOS extension isn't referenced by the project's script assembly.
@@ -81,9 +87,13 @@ public sealed class PlayerTest : MonoBehaviour
         var endpoint = args[index + 2];
         const int hangMs = 2000;
 #endif
-        DuckpanelUnity.Init("probe", new DuckpanelOptions {
+        var client = DuckpanelUnity.Init("probe", new DuckpanelOptions {
             Endpoint = endpoint, FlushAt = 1, HangErrorMs = scenario == "disabled" ? 0 : hangMs
-        }).Track("ready");
+        });
+        if (scenario == "deliver")
+            client.Track("deliver_check", new Dictionary<string, object> { ["n"] = 1 });
+        else
+            client.Track("ready");
 #if UNITY_IOS && !UNITY_EDITOR
         fault_handlers(1);
 #endif
