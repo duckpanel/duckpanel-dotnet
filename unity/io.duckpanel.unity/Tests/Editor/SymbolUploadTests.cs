@@ -296,6 +296,123 @@ namespace Duckpanel.Unity.Tests
             CollectionAssert.AreEqual(File.ReadAllBytes(universal), body);
         }
 
+        private static string Script => Path.Combine(UnityEditor.PackageManager.PackageInfo
+            .FindForAssembly(typeof(SymbolUpload).Assembly).resolvedPath, "Editor", "upload-symbols.sh");
+
+        // Runs the Xcode phase's uploader as Xcode would, with only the given duckpanel variables.
+        private int Sh(string token = Token, string enabled = null, string path = null)
+        {
+            var info = new ProcessStartInfo("/bin/sh", $"\"{Script}\" \"{url}\" \"{build}\"")
+            {
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            foreach (string key in new[] { "DUCKPANEL_UPLOAD_TOKEN", "DUCKPANEL_UPLOAD_SYMBOLS", "DUCKPANEL_URL" })
+                info.Environment.Remove(key);
+            if (token != null) info.Environment["DUCKPANEL_UPLOAD_TOKEN"] = token;
+            if (enabled != null) info.Environment["DUCKPANEL_UPLOAD_SYMBOLS"] = enabled;
+            if (path != null) info.Environment["PATH"] = path + ":" + info.Environment["PATH"];
+            using var process = Process.Start(info);
+            var error = process.StandardError.ReadToEndAsync();
+            string output = process.StandardOutput.ReadToEnd();
+            process.WaitForExit();
+            foreach (string line in (output + error.Result).Split('\n'))
+                if (line.Length > 0) logs.Add(line);
+            return process.ExitCode;
+        }
+
+        [Test]
+        public void ShUploadOnce()
+        {
+            Assert.AreEqual(0, Sh());
+            Assert.AreEqual(2, calls, string.Join(",", logs));
+            Assert.AreEqual("Game", name);
+            CollectionAssert.AreEqual(File.ReadAllBytes(dwarf), body);
+            StringAssert.Contains("uploaded Game", logs.Single());
+            Assert.AreEqual(0, Sh());
+            Assert.AreEqual(1, puts);
+            Assert.AreEqual(3, calls);
+            StringAssert.Contains("already there (ready)", logs.Last());
+        }
+
+        [Test]
+        public void ShDisabled()
+        {
+            Assert.AreEqual(0, Sh(Token, "False"));
+            Assert.IsEmpty(logs);
+            Assert.AreEqual(0, Sh(null));
+            Assert.AreEqual(0, Sh(" "));
+            CollectionAssert.AreEqual(Enumerable.Repeat(
+                "duckpanel: no DUCKPANEL_UPLOAD_TOKEN; no symbols uploaded", 2), logs);
+            Assert.Zero(calls);
+        }
+
+        [TestCase(401, "bad token")]
+        [TestCase(409, "billing limit")]
+        [TestCase(503, "symbol conversion is not set up on this server")]
+        public void ShStop(int status, string reason)
+        {
+            reject = status;
+            File.Copy(dwarf, dwarf + "2");
+            Assert.AreEqual(0, Sh());
+            StringAssert.Contains(reason, logs.Single());
+            StringAssert.Contains("HTTP " + status, logs.Single());
+            if (status == 401)
+                StringAssert.EndsWith("bad token [redacted]" + new string('x', 180), logs.Single());
+            Assert.AreEqual(status == 401 ? 1 : 2, calls);
+        }
+
+        [Test]
+        public void ShRetryOnce()
+        {
+            // Full window that expires during the wait.
+            for (int i = 0; i < 30; i++) window.Enqueue(DateTime.UtcNow.AddSeconds(-59.5));
+            var timer = Stopwatch.StartNew();
+            Assert.AreEqual(0, Sh());
+            Assert.GreaterOrEqual(timer.ElapsedMilliseconds, 1000);
+            Assert.AreEqual(3, calls);
+            Assert.AreEqual(1, puts);
+            StringAssert.Contains("uploaded Game", logs.Single());
+        }
+
+        [Test]
+        public void ShSparse()
+        {
+            using (var file = File.OpenWrite(dwarf)) file.SetLength(2147483649L);
+            Assert.AreEqual(0, Sh());
+            Assert.Zero(calls);
+            StringAssert.Contains("2 GiB", logs.Single());
+        }
+
+        [Test]
+        public void ShUnavailable()
+        {
+            closing = true;
+            server.Close();
+            Assert.AreEqual(0, Sh());
+            Assert.AreEqual(1, logs.Count);
+        }
+
+        [Test]
+        public void ShTokenNotOnCommandLine()
+        {
+            // A curl first on PATH records its arguments, as ps would show them.
+            string bin = Path.Combine(root, "bin"), args = Path.Combine(root, "args");
+            Directory.CreateDirectory(bin);
+            string curl = Path.Combine(bin, "curl");
+            File.WriteAllText(curl, "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"" + args + "\"\nexec /usr/bin/curl \"$@\"\n");
+            using (var chmod = Process.Start("/bin/chmod", "+x \"" + curl + "\"")) chmod.WaitForExit();
+            Assert.AreEqual(0, Sh(Token, null, bin));
+            Assert.AreEqual(1, puts, string.Join(",", logs));
+            string recorded = File.ReadAllText(args);
+            StringAssert.DoesNotContain(Token, recorded);
+            // The header file is gone after the run.
+            foreach (string line in recorded.Split('\n').Where(l => l.StartsWith("@")))
+                Assert.IsFalse(File.Exists(line.Substring(1)), line);
+            StringAssert.Contains("@", recorded);
+        }
+
         [Test]
         public void Unavailable()
         {
