@@ -122,8 +122,10 @@ namespace Duckpanel.Unity.Tests
             server.Stop();
             using var request = UnityWebRequest.Get(url);
             var operation = DuckpanelUnity.Send(request);
+            bool completed = false;
+            operation.completed += _ => completed = true;
             now += 20;
-            yield return Until(() => operation.isDone);
+            yield return Until(() => completed);
             Assert.AreEqual(UnityWebRequest.Result.ConnectionError, request.result);
             StringAssert.Contains("\"$failed\":1", Flush());
         }
