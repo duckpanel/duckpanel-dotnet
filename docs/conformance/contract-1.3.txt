@@ -60,13 +60,13 @@ PASS C-PLAT-14
 PASS C-TIME-1
 PASS C-TIME-2
 PASS C-TIME-3
-SKIP C-PERF-1 missing capability app_start
+PASS C-PERF-1
 PASS C-PERF-2
 PASS C-PERF-5
-SKIP C-PERF-3 missing capability frames
-SKIP C-PERF-4 missing capability network
+PASS C-PERF-3
+PASS C-PERF-4
 PASS C-PERF-6
-SKIP C-HANG-1 missing capability hangs
+SKIP C-HANG-1 missing capability hang_errors
 SKIP C-HANG-2 missing capability exit_reasons
 SKIP C-ATT-1 missing capability screenshot
 SKIP C-ATT-2 missing capability screenshot
