@@ -16,6 +16,34 @@ internal sealed partial class NativeStack
     internal int? SignalNumber { get; private set; }
     internal string? FaultAddress { get; private set; }
 
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+
+    private void SetAndroidSignal()
+    {
+        (Signal, Message) = SignalNumber switch
+        {
+            11 => ("SIGSEGV", Code == 2 ? "Permission denied" : "Invalid memory access"),
+            7 => ("SIGBUS", "Bus error"),
+            8 => ("SIGFPE", "Arithmetic exception"),
+            4 => ("SIGILL", "Illegal instruction"),
+            6 => ("SIGABRT", "Abort"),
+            5 => ("SIGTRAP", "Trace or breakpoint trap"),
+            31 => ("SIGSYS", "Bad system call"),
+            _ => throw new FormatException()
+        };
+    }
+
+    internal static NativeStack? ReadRecord(byte[] data, Func<string, long?>? inode, string root, int previousPid)
+    {
+        try
+        {
+            return data.AsSpan().StartsWith(Encoding.ASCII.GetBytes("duckpanel-native 1\npid "))
+                ? ParseAndroid(data, inode, root, previousPid)
+                : Parse(StrictUtf8.GetString(data).TrimStart('\uFEFF'), inode, root, previousPid);
+        }
+        catch (Exception) { return null; }
+    }
+
     private static NativeStack? ParseAndroid(byte[] data, Func<string, long?>? inode, string root, int? previousPid)
     {
         if (data.Length > AndroidLimit) return null;
@@ -39,17 +67,7 @@ internal sealed partial class NativeStack
         Line(); // Magic checked by Parse.
         var stack = new NativeStack { Pid = Number("pid "), Tid = Number("tid "), SignalNumber = Number("signal "), Code = Number("code ") };
         if (stack.Pid <= 0 || stack.Tid <= 0 || previousPid != null && stack.Pid != previousPid) return null;
-        (stack.Signal, stack.Message) = stack.SignalNumber switch
-        {
-            11 => ("SIGSEGV", "Invalid memory access"),
-            7 => ("SIGBUS", "Bus error"),
-            8 => ("SIGFPE", "Arithmetic exception"),
-            4 => ("SIGILL", "Illegal instruction"),
-            6 => ("SIGABRT", "Abort"),
-            5 => ("SIGTRAP", "Trace or breakpoint trap"),
-            31 => ("SIGSYS", "Bad system call"),
-            _ => throw new FormatException()
-        };
+        stack.SetAndroidSignal();
         stack.FaultAddress = Field("fault ");
         if (!Regex.IsMatch(stack.FaultAddress, @"^0x[0-9a-f]{1,16}$")) return null;
         stack.Time = long.Parse(Field("time "), CultureInfo.InvariantCulture);
@@ -57,8 +75,11 @@ internal sealed partial class NativeStack
         if (size < 0 || size > 12288 || size > data.Length - pos) return null;
         if (size > 0)
         {
-            var context = Encoding.UTF8.GetString(data, pos, size);
-            try { if (Json.Read(context) is JsonObject) stack.Context = context; }
+            try
+            {
+                var context = StrictUtf8.GetString(data, pos, size);
+                if (Json.Read(context) is JsonObject) stack.Context = context;
+            }
             catch (Exception) { } // A damaged context does not invalidate the signal.
             pos += size;
         }
@@ -234,8 +255,10 @@ internal sealed partial class NativeStack
             foreach (var load in loads)
             {
                 if (load.Address < 0 || table < load.Address || table - load.Address >= load.Size) continue;
-                long at = checked(load.Offset + (table - load.Address) + name);
-                if (at >= length) break;
+                long delta = table - load.Address;
+                if (load.Offset >= length || delta >= length || name >= length) break;
+                long at = load.Offset + delta + name;
+                if (at < 0 || at >= length) break;
                 int zero = Array.IndexOf(data, (byte)0, (int)at, length - (int)at);
                 if (zero < 0) break;
                 var soname = Path.GetFileName(Encoding.UTF8.GetString(data, (int)at, zero - (int)at).Replace('\\', '/'));

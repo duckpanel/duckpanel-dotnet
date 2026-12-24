@@ -95,6 +95,35 @@ public sealed partial class DeliveryTests
         if (inode == 9) Assert.Equal("b30dceb9a7263667", id.GetString());
     }
 
+    [Fact]
+    public async Task AndroidRecordBadContextBytes()
+    {
+        await LaunchExit(42);
+        var bytes = Encoding.UTF8.GetBytes(AndroidHeader + AndroidFrames + AndroidMaps);
+        bytes[Array.IndexOf(bytes, (byte)0xc3)] = 0xff;
+        File.WriteAllBytes(Previous, bytes);
+        await LaunchExit(50);
+        var props = Props(Assert.Single(Events()));
+        Assert.False(props.TryGetProperty("$screen_name", out _));
+        Assert.Equal("SIGSEGV", props.GetProperty("$error_type").GetString());
+        Assert.Equal(2, props.GetProperty("$frames").GetArrayLength());
+    }
+
+    [Fact]
+    public void AndroidRecordAccessError() =>
+        Assert.Equal("Permission denied", NativeStack.Parse(AndroidHeader.Replace("code 1", "code 2"))!.Message);
+
+    [Fact]
+    public void AndroidRecordBadSoname()
+    {
+        var elf = AndroidElf(true);
+        BitConverter.GetBytes(long.MaxValue).CopyTo(elf, 344);
+        var path = Path.Combine(directory.FullName, "image.so");
+        File.WriteAllBytes(path, elf);
+        var crash = NativeStack.Parse(AndroidHeader + AndroidFrames + AndroidMaps.Replace("/data/app/libil2cpp.so", path), _ => 9)!;
+        Assert.Equal("b30dceb9a7263667", JsonSerializer.SerializeToElement(crash.Modules)[0].GetProperty("debug_id").GetString());
+    }
+
     private static byte[] AndroidElf(bool wide)
     {
         var data = new byte[512];

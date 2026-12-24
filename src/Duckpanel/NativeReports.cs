@@ -200,12 +200,23 @@ public sealed partial class DuckpanelClient
         catch (Exception) { Warn("duckpanel: cannot clear crash context"); }
     }
 
+    private NativeStack? ReadPrevious(int previousPid)
+    {
+        try
+        {
+            var info = new FileInfo(storage.FilePath("native.prev"));
+            return info.Exists && info.Length <= NativeStack.AndroidLimit
+                ? NativeStack.ReadRecord(File.ReadAllBytes(info.FullName), inode, appRoot, previousPid) : null;
+        }
+        catch (Exception) { return null; }
+    }
+
     private string? ReadNative(string file)
     {
         try
         {
             var info = new FileInfo(storage.FilePath(file));
-            return info.Exists && info.Length <= (file == "native.prev" ? NativeStack.AndroidLimit : 524288) ? File.ReadAllText(info.FullName, new UTF8Encoding(false, true)) : null;
+            return info.Exists && info.Length <= 524288 ? File.ReadAllText(info.FullName, new UTF8Encoding(false, true)) : null;
         }
         catch (Exception) { return null; }
     }
@@ -223,7 +234,7 @@ public sealed partial class DuckpanelClient
         capturing = true;
         try
         {
-            var crash = ReadNative("native.prev") is string record ? NativeStack.Parse(record, inode, appRoot, previous?.Pid ?? 0) : null;
+            var crash = ReadPrevious(previous?.Pid ?? 0);
             var exit = previous is { } run ? ReadExit(run.Pid, run.Start) : null;
             // Resolve CRASH_NATIVE tombstones here before falling back to our signal.
             if (crash is { Signal: not null, Void: false })
