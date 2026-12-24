@@ -4,6 +4,7 @@
 
 - Unity tracks the active scene and measures startup, scene loads, frames and hang durations.
 - Measure UnityWebRequest calls with `DuckpanelUnity.Send` and customize endpoint names with `NetworkName`.
+- The package declares its dependency on Unity's built-in UnityWebRequest module.
 
 ## 0.1.0 (2026-12-21)
 
