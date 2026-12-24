@@ -19,7 +19,16 @@ public sealed class PlayerTest : MonoBehaviour
         PlayerSettings.productName = Environment.GetEnvironmentVariable("TEST_PRODUCT");
         PlayerSettings.SetApplicationIdentifier(UnityEditor.Build.NamedBuildTarget.Standalone,
             "unity.DuckpanelTests." + PlayerSettings.productName);
-        PlayerSettings.SetScriptingBackend(UnityEditor.Build.NamedBuildTarget.Standalone, ScriptingImplementation.Mono2x);
+        bool il2cpp = Environment.GetEnvironmentVariable("TEST_BACKEND") == "il2cpp";
+        PlayerSettings.SetScriptingBackend(UnityEditor.Build.NamedBuildTarget.Standalone,
+            il2cpp ? ScriptingImplementation.IL2CPP : ScriptingImplementation.Mono2x);
+        if (il2cpp)
+        {
+            // The macOS extension isn't referenced by the project's script assembly.
+            var settings = Type.GetType("UnityEditor.OSXStandalone.UserBuildSettings, UnityEditor.OSXStandalone.Extensions", true);
+            var architecture = settings.GetProperty("architecture");
+            architecture.SetValue(null, Enum.Parse(architecture.PropertyType, "ARM64", true));
+        }
         var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene);
         new GameObject("Probe").AddComponent<PlayerTest>();
         EditorSceneManager.SaveScene(scene, "Assets/Probe.unity");
@@ -61,6 +70,7 @@ public sealed class PlayerTest : MonoBehaviour
         Debug.Log("Running " + scenario);
         switch (scenario)
         {
+            case "marshal": Marshal.WriteInt32(IntPtr.Zero, 1); break;
             case "main": fault_write(); break;
             case "worker": fault_worker(); break;
             case "abort": Utils.ForceCrash(ForcedCrashCategory.Abort); break;

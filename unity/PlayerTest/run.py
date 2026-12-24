@@ -21,6 +21,8 @@ reports = library / "Logs/DiagnosticReports"
 events = root / "events.jsonl"
 plugin = project / "Assets/Plugins/libplayerfault.dylib"
 started = time.time()
+il2cpp = os.environ.get("TEST_BACKEND", "mono") == "il2cpp"
+game_symbols = root / (product + "_BackUpThisFolder_ButDontShipItWithYourGame/GameAssembly.dSYM")
 
 
 def clear(directory):
@@ -110,22 +112,29 @@ def launch(case):
     return status
 
 
-def symbols(error):
+def symbols(error, dsym, image, first_only=True):
     frames = error["$frames"]
     assert frames and all(f["kind"] == "native" for f in frames)
-    frame = next(f for f in frames if f["in_app"])
-    module = error["$modules"][frame["module"]]
-    assert module["name"] == plugin.name, module
+    app_frames = [f for f in frames if f["in_app"]]
+    modules = error["$modules"]
+    if first_only:
+        app_frames = app_frames[:1]
+    matches = [f for f in app_frames if modules[f["module"]]["name"] == image]
+    assert matches, [modules[f["module"]]["name"] for f in app_frames]
+    module = modules[matches[0]["module"]]
     arch = module["arch"]
-    uuids = subprocess.check_output(["xcrun", "dwarfdump", "--uuid", plugin], text=True)
+    uuids = subprocess.check_output(["xcrun", "dwarfdump", "--uuid", dsym], text=True)
     assert (module["debug_id"] + " (" + arch + ")").lower() in uuids.lower(), module
-    dwarf = root / "fault.dSYM/Contents/Resources/DWARF" / plugin.name
-    name = subprocess.check_output(["xcrun", "atos", "-arch", arch, "-o", dwarf,
-                                    "-l", module["base"], frame["addr"]], text=True)
-    assert "fault_write" in name, name
+    dwarf, = (dsym / "Contents/Resources/DWARF").iterdir()
+    addresses = [f["addr"] for f in matches if f["module"] == matches[0]["module"]]
+    return subprocess.check_output(["xcrun", "atos", "-arch", arch, "-o", dwarf,
+                                    "-l", module["base"], *addresses], text=True).splitlines()
 
 
 def check(case):
+    if case == "managed-stack" and il2cpp:
+        print("INFO managed-stack n/a under IL2CPP")
+        return
     reset_storage()
     events.write_text("")
     status = launch(case)
@@ -139,11 +148,16 @@ def check(case):
     assert "ready" in names, detail + " no ready event"
     if case in ("churn", "caught", "uncaught"):
         assert names.count("ready") == 2, detail + " missing launch"
+    if case == "marshal" and not il2cpp and status == 0:
+        assert names.count("ready") == 2 and not any(e["$fatal"] for e in errors), detail
+        print("INFO", case, detail)
+        return
     if case.endswith("-stack"):
         print("INFO", case, detail)
         return
     expected = {
         "main": ("SIGSEGV", "signal", True),
+        "marshal": ("SIGSEGV", "signal", True),
         "worker": ("SIGSEGV", "signal", True),
         "abort": ("SIGABRT", "signal", True),
         "uncaught": ("NullReferenceException", "exception", False),
@@ -154,7 +168,13 @@ def check(case):
     if case == "main":
         assert status == -signal.SIGSEGV, detail
         assert errors[0]["$screen_name"] == "Probe"
-        symbols(errors[0])
+        name, = symbols(errors[0], root / "fault.dSYM", plugin.name)
+        assert "fault_write" in name, name
+    elif case == "marshal":
+        assert status == -signal.SIGSEGV, detail
+        if il2cpp:
+            name, = symbols(errors[0], game_symbols, "GameAssembly.dylib")
+            assert " (in GameAssembly" in name and not name.startswith("0x"), name
     elif case == "kill":
         assert status == -signal.SIGKILL, detail
     elif case == "abort":
@@ -166,7 +186,10 @@ def check(case):
     if case in ("hang", "disabled"):
         assert names.count("$hang") == 1, detail
     if case == "hang":
-        functions = [f["function"] for f in errors[0]["$frames"] if f.get("kind", "text") == "text"]
+        if il2cpp:
+            functions = symbols(errors[0], game_symbols, "GameAssembly.dylib", first_only=False)
+        else:
+            functions = [f["function"] for f in errors[0]["$frames"] if f.get("kind", "text") == "text"]
         for method in ("SpinInner", "SpinOuter"):
             assert any(method in name for name in functions), functions[:6]
     print("PASS", case, detail)
@@ -180,12 +203,17 @@ for sig in (signal.SIGTERM, signal.SIGHUP):
     signal.signal(sig, stop)
 failed = False
 try:
+    before = time.monotonic()
     build()
+    print(f"Build took {time.monotonic() - before:.1f}s")
+    if il2cpp:
+        assert subprocess.check_output(["xcrun", "lipo", "-archs", app / "Contents/MacOS" / product],
+                                       text=True).strip() == "arm64"
     with HTTPServer(("127.0.0.1", 0), Ingest) as server:
         endpoint = f"http://127.0.0.1:{server.server_port}"
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            for case in ("main", "churn", "caught", "uncaught", "worker", "abort",
+            for case in ("marshal", "main", "churn", "caught", "uncaught", "worker", "abort",
                          "native-stack", "managed-stack", "hang", "kill", "disabled"):
                 try:
                     check(case)

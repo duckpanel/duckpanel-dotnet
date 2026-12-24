@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Unity IL2CPP is tested on macOS arm64. Crash and hang frames are native only,
+  with no method names on the device. Duckpanel names game methods only after
+  the build step uploads `GameAssembly.dSYM`.
+
 - **Notable** — Unity now includes a universal macOS plugin that reports native player crashes on the next launch.
 - Set `HangErrorMs` to control hang errors in macOS players. It defaults to 2000 ms. Zero disables hang errors.
 - Unity can upload debug symbols after macOS player builds when `DUCKPANEL_UPLOAD_TOKEN` is set.

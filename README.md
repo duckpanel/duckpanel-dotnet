@@ -180,7 +180,7 @@ The error's message is sent as it is. To remove anything private from it, edit `
 
 On macOS players only, the SDK samples the main thread after
 `HangErrorMs` (default 2000 ms). It skips sampling under a debugger.
-Mono supplies method names. IL2CPP is untested.
+Mono supplies method names on the device.
 If the game resumes, the SDK reports a nonfatal `Hang`.
 If the player dies during the freeze, the next launch reports a fatal
 `Hang` unless a native crash takes precedence.
@@ -189,6 +189,10 @@ Set `HangErrorMs = 0` to keep only the `$hang` duration.
 Set `Performance.Hangs = false` to stop both.
 
 ## Readable native crashes
+
+IL2CPP is tested on macOS arm64. Crash and hang reports contain only
+native frames under IL2CPP. There are no method names on the device.
+Duckpanel names game methods only after the build step uploads `GameAssembly.dSYM`.
 
 Set `DUCKPANEL_UPLOAD_TOKEN` in the Unity build environment.
 After a macOS player build, the Editor uploads the DWARF files from
@@ -211,6 +215,7 @@ macOS has no exit records.
 Meets duckpanel contract 1.3. See the [rule report](https://github.com/duckpanel/duckpanel-dotnet/blob/main/docs/conformance/contract-1.3.txt).
 The headless core has no shell lifecycle callbacks or browser beacons.
 Run `./scripts/unity-player-test.sh` to test crash and hang capture in a macOS Mono player.
+Run `TEST_BACKEND=il2cpp ./scripts/unity-player-test.sh` for IL2CPP on macOS arm64.
 
 ## Development
 

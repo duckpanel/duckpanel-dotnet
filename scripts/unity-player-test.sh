@@ -1,5 +1,9 @@
 #!/bin/sh
 set -eu
+case ${TEST_BACKEND-mono} in
+    mono|il2cpp) ;;
+    *) echo "TEST_BACKEND must be mono or il2cpp" >&2; exit 1 ;;
+esac
 cd "$(dirname "$0")/.."
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/duckpanel.XXXXXXXX")
 trap 'rm -rf "$scratch"' EXIT
