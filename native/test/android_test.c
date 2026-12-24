@@ -31,14 +31,16 @@ __attribute__((noinline)) void crash_a(void) { crash_b(); }
 
 enum scenario {
     WALK, WORKER, ABORT_CASE, TRAP, PREVIOUS, CHAIN, REPLACE, LEAVE, RESTORE, FAULT, BAD_FP, BOTH,
-    STACK_KEPT, STACK_ADDED, FORMAT, CONTEXT_MAX, CONTEXT_BIG, INSTALL_FAILS, INODE, NO_SAMPLER, PAC, COUNT
+    STACK_KEPT, STACK_ADDED, FORMAT, CONTEXT_MAX, CONTEXT_BIG, INSTALL_FAILS, INODE, NO_SAMPLER, PAC,
+    REINSTALL, REINSTALL_ABORT, REINSTALL_RESTORED, COUNT
 };
 static const char *names[] = {
     "main-thread fault", "worker fault", "abort", "trap", "previous handler runs", "later handler chains",
     "later handler does not chain", "uninstall leaves a later handler", "uninstall restores the previous handler",
     "fault after the first write", "bad frame pointer", "two threads crash", "existing alt stack kept",
     "alt stack added only when missing", "record format", "context of 12 KiB", "context over 12 KiB",
-    "failed install leaves nothing", "inode", "no sampler", "pac"};
+    "failed install leaves nothing", "inode", "no sampler", "pac", "reinstall under a later handler",
+    "reinstall under a later handler, abort", "reinstall after a later handler restored ours"};
 _Static_assert(sizeof(names) / sizeof(*names) == COUNT, "one name per case");
 
 static int marker;
@@ -66,7 +68,7 @@ static void previous(int sig) {
 }
 
 static void later(int sig, siginfo_t *info, void *uc) {
-    if (scenario == CHAIN) saved.sa_sigaction(sig, info, uc);
+    if (scenario == CHAIN || scenario == REINSTALL || scenario == REINSTALL_ABORT) saved.sa_sigaction(sig, info, uc);
     else {
         signal(sig, SIG_DFL);
         raise(sig);
@@ -93,6 +95,7 @@ static int same_handler(int sig, void (*fn)(int)) {
 static void child(void) {
     alarm(5);
     signal(SIGSEGV, previous);
+    if (scenario == REINSTALL_ABORT) signal(SIGABRT, previous);
     if (scenario == INSTALL_FAILS) {
         stack_t before, after;
         struct sigaction abort_before;
@@ -122,6 +125,16 @@ static void child(void) {
     }
     if (!dp_install("record")) _exit(2);
     if (scenario == ABORT_CASE) abort();
+    if (scenario == REINSTALL || scenario == REINSTALL_ABORT || scenario == REINSTALL_RESTORED) {
+        // The later handler keeps ours as its previous one across the uninstall.
+        int sig = scenario == REINSTALL_ABORT ? SIGABRT : SIGSEGV;
+        struct sigaction action = {.sa_flags = SA_SIGINFO, .sa_sigaction = later};
+        sigaction(sig, &action, &saved);
+        dp_uninstall();
+        if (scenario == REINSTALL_RESTORED) sigaction(sig, &saved, NULL);
+        if (!dp_install("record")) _exit(2);
+        if (sig == SIGABRT) abort();
+    }
     if (scenario == TRAP) __builtin_trap();
     if (scenario == RESTORE) {
         dp_uninstall();
@@ -274,7 +287,7 @@ static int test(enum scenario which) {
     int empty = !stat("record", &info) && info.st_size == 0;
     if (which == INSTALL_FAILS || which == STACK_ADDED) return WIFEXITED(status) && !WEXITSTATUS(status);
     if (which == RESTORE || which == LEAVE) return WIFEXITED(status) && !WEXITSTATUS(status) && empty;
-    int sig = which == ABORT_CASE ? SIGABRT : which == TRAP ? SIGTRAP : SIGSEGV;
+    int sig = which == ABORT_CASE || which == REINSTALL_ABORT ? SIGABRT : which == TRAP ? SIGTRAP : SIGSEGV;
     if (!WIFSIGNALED(status) || WTERMSIG(status) != sig) return 0;
     if (which == REPLACE) return empty && count == 0;
     int fd = open("record", O_RDONLY);

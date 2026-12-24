@@ -397,6 +397,9 @@ int dp_sample_main(char *out, int cap) {
 static const int signals[] = {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT, SIGTRAP, SIGSYS};
 #define COUNT (sizeof(signals) / sizeof(signals[0]))
 static struct sigaction previous[NSIG], default_action;
+// held: our handler went in for the signal. covered: at uninstall a later handler sat on ours
+// and may still chain to it, so a reinstall leaves that handler and previous[] in place.
+static unsigned char held[NSIG], covered[NSIG];
 static int fd = -1, channel[2] = {-1, -1};
 static _Thread_local unsigned char alt[64 * 1024];
 static _Thread_local stack_t old_stack;
@@ -547,7 +550,10 @@ static void handler(int sig, siginfo_t *info, void *uc) {
     if (atomic_compare_exchange_strong(&owner, &expected, tid)) {
         if (fd >= 0) capture(pid, tid, sig, info, uc);
         atomic_store(&finished, 1);
-    } else if (expected != tid) {
+    } else if (expected == tid) {
+        // A handler that chains back to us on this thread: calling previous again could loop.
+        goto reraise;
+    } else {
         const struct timespec pause = {0, 100000000};
         for (int i = 0; i < 10 && !atomic_load(&finished); ++i) nanosleep(&pause, NULL);
     }
@@ -557,6 +563,7 @@ static void handler(int sig, siginfo_t *info, void *uc) {
         if (old->sa_flags & SA_SIGINFO) old->sa_sigaction(sig, info, uc);
         else old->sa_handler(sig);
     }
+reraise:
     sigaction(sig, &default_action, NULL);
     syscall(SYS_rt_tgsigqueueinfo, pid, tid, sig, info);
 }
@@ -575,8 +582,10 @@ static void release(void) {
     for (unsigned i = 0; i < COUNT; ++i) {
         int sig = signals[i];
         struct sigaction current;
-        if (!sigaction(sig, NULL, &current) && current.sa_sigaction == handler)
-            sigaction(sig, &previous[sig], NULL);
+        if (!held[sig] || sigaction(sig, NULL, &current)) continue;
+        held[sig] = 0;
+        if (current.sa_sigaction == handler) sigaction(sig, &previous[sig], NULL);
+        else covered[sig] = 1;
     }
     stack_t current;
     if (installed_stack && !sigaltstack(NULL, &current) && current.ss_sp == alt &&
@@ -619,7 +628,14 @@ int dp_install(const char *path) {
     for (unsigned i = 0; i < COUNT; ++i) sigaddset(&action.sa_mask, signals[i]);
     for (unsigned i = 0; i < COUNT; ++i) {
         int sig = signals[i];
-        if (sigaction(sig, &action, &previous[sig])) goto fail;
+        struct sigaction old;
+        if (!covered[sig]) {
+            if (sigaction(sig, &action, &old)) goto fail;
+            // Never our own: previous[] already holds what was under us.
+            if (old.sa_sigaction != handler) previous[sig] = old;
+        }
+        covered[sig] = 0;
+        held[sig] = 1;
     }
     return 1;
 fail:
