@@ -65,8 +65,10 @@ namespace Duckpanel.Unity
             options = platform.Configure(options ?? new DuckpanelOptions());
             Screenshots.Configure(options);
             options.StorageDirectory = Path.Combine(Application.persistentDataPath, "duckpanel");
-            var client = DuckpanelClient.Init(key, options);
-            if (client != null && !behaviour) behaviour = DuckpanelBehaviour.Attach(client, platform.Mobile);
+            var native = DuckpanelClient.GetDefault(_ => { }) == null ? new NativeCrashes() : null;
+            var client = native == null ? DuckpanelClient.Init(key, options)
+                : native.Init(key, options, DuckpanelClient.Init);
+            if (client != null && !behaviour) behaviour = DuckpanelBehaviour.Attach(client, platform.Mobile, native);
             Client = client;
             return client;
 #endif

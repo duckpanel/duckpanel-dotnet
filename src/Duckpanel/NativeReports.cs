@@ -137,7 +137,14 @@ internal sealed class NativeStack
 
 public sealed partial class DuckpanelClient
 {
-    private readonly Action<byte[]>? crashContext;
+    private Action<byte[]>? crashContext;
+
+    internal void SetNativeCapture(Action<byte[]>? context, Func<string?>? sampler)
+    {
+        crashContext = context;
+        nativeSampler = sampler;
+    }
+
     private bool clearPrevious, clearHang, awaitingRecovery;
 
     private JsonObject NativeContext()
@@ -202,8 +209,7 @@ public sealed partial class DuckpanelClient
         awaitingRecovery = false;
         if (optedOut || !captureErrors)
         {
-            DeleteNative("native.prev");
-            DeleteNative("hang.json");
+            ClearNative();
             return;
         }
         clearPrevious = clearHang = true;

@@ -14,6 +14,20 @@ public sealed partial class DeliveryTests
     private string Saved => Path.Combine(directory.FullName, "hang.json");
 
     [Fact]
+    public async Task NativeConsentFollowsStoredChoiceAndChanges()
+    {
+        await using (var first = Open()) first.OptOut();
+        var changes = new List<bool>();
+        options.NativeConsent = (_, enabled) => changes.Add(enabled);
+        await using (var client = Open())
+        {
+            client.OptIn();
+            client.OptOut();
+        }
+        Assert.Equal(new[] { false, true, false }, changes);
+    }
+
+    [Fact]
     public void NativeRecord()
     {
         var stack = NativeStack.Parse(Crash + Stack)!;

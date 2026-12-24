@@ -6,6 +6,7 @@ editor=/Applications/Unity/Hub/Editor/6000.7.1f1/Unity.app/Contents/MacOS/Unity
 plugins=unity/io.duckpanel.unity/Plugins
 logs=${UNITY_LOG_DIR:-"$PWD/.cache/unity"}
 mkdir -p "$plugins" unity/TestProject/Assets "$logs"
+./scripts/build-native.sh
 dotnet build src/Duckpanel -c Release
 cp src/Duckpanel/bin/Release/netstandard2.1/Duckpanel.dll "$plugins/"
 python3 - "$editor" "$logs" <<'PY'

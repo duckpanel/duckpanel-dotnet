@@ -11,6 +11,7 @@ namespace Duckpanel.Unity
     {
         private static DuckpanelBehaviour earlyHost;
         private DuckpanelClient client;
+        private NativeCrashes native;
         private bool coldMeasured;
         private int? firstFrame;
         private double? coldMs;
@@ -46,11 +47,12 @@ namespace Duckpanel.Unity
 
         internal static DuckpanelBehaviour CreateEarlyHost() => earlyHost = CreateHost();
 
-        internal static DuckpanelBehaviour Attach(DuckpanelClient client, bool mobile = false)
+        internal static DuckpanelBehaviour Attach(DuckpanelClient client, bool mobile = false, NativeCrashes native = null)
         {
             var behaviour = earlyHost ? earlyHost : CreateHost();
             behaviour.Mobile = mobile;
             behaviour.client = client;
+            behaviour.native = native;
 #if UNITY_EDITOR
             EditorApplication.pauseStateChanged += behaviour.EditorPauseChanged;
 #endif
@@ -118,6 +120,7 @@ namespace Duckpanel.Unity
         internal void Tick(double now, int frame)
         {
             if (client != null && client.IsClosed) return;
+            native?.Tick(Active);
             if (client != null) MeasureFrame(now, frame);
             if (ReferenceEquals(this, earlyHost) && !coldMeasured)
             {
@@ -142,6 +145,13 @@ namespace Duckpanel.Unity
             }
         }
 
+        private void UpdateWatchdog()
+        {
+            var watchdog = native?.Watchdog;
+            if (Active) watchdog?.Resume();
+            else watchdog?.Pause();
+        }
+
         private void MeasureFrame(double now, int frame)
         {
             double ms = now - last;
@@ -159,6 +169,7 @@ namespace Duckpanel.Unity
         internal void EditorPauseChanged(PauseState state)
         {
             editorPaused = state == PauseState.Paused;
+            UpdateWatchdog();
             if (!editorPaused) last = double.NaN;
         }
 #endif
@@ -166,6 +177,7 @@ namespace Duckpanel.Unity
         internal void OnApplicationPause(bool paused)
         {
             this.paused = paused;
+            UpdateWatchdog();
             warmFrame = null;
             if (paused) client?.SaveAndFlush();
             else
@@ -182,6 +194,7 @@ namespace Duckpanel.Unity
         internal void OnApplicationFocus(bool focused)
         {
             unfocused = !focused;
+            UpdateWatchdog();
             if (!focused) client?.SaveAndFlush();
             else last = double.NaN;
         }

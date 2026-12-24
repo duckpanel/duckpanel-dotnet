@@ -148,8 +148,10 @@ public sealed partial class DuckpanelClient
 
     private void SetConsent(bool value) => Persist(() =>
     {
+        bool changed = optedOut != value;
         optedOut = value;
         state.OptedOut = value;
+        if (changed) nativeConsent?.Invoke(this, !value);
         trail.Clear();
         if (value)
         {

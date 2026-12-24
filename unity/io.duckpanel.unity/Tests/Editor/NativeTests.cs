@@ -1,0 +1,201 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Net;
+using System.Net.Sockets;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEngine.TestTools.Constraints;
+using Is = UnityEngine.TestTools.Constraints.Is;
+
+namespace Duckpanel.Unity.Tests
+{
+    public class NativeTests
+    {
+        private sealed class Fake : NativeCrashes.IPlugin
+        {
+            internal Func<string, int> Load = _ => 1;
+            internal int Installs, Stops, Main, Contexts, Samples;
+            public int Install(string path) { Installs++; return Load(path); }
+            public void Uninstall() => Stops++;
+            public void SetMain() => Main++;
+            public void Context(byte[] data) => Contexts++;
+            public string Sample() { Samples++; return null; }
+        }
+
+        private Fake fake;
+        private DuckpanelOptions options;
+        private DuckpanelClient client;
+        private DuckpanelBehaviour host;
+        private HttpListener server;
+        private List<string> warnings;
+        private string directory;
+        private string Crash => Path.Combine(directory, "native.crash");
+        private NativeCrashes native;
+        private double now;
+
+        [SetUp]
+        public void Setup()
+        {
+            fake = new Fake();
+            warnings = new List<string>();
+            directory = Directory.CreateDirectory(Path.Combine(UnityEngine.Application.temporaryCachePath,
+                Guid.NewGuid().ToString("N"))).FullName;
+            var socket = new TcpListener(IPAddress.Loopback, 0);
+            socket.Start();
+            string url = "http://" + socket.LocalEndpoint + "/";
+            socket.Stop();
+            server = new HttpListener();
+            server.Prefixes.Add(url);
+            server.Start();
+            now = 0;
+            options = new DuckpanelOptions
+            {
+                Endpoint = url, StorageDirectory = directory, Logger = warnings.Add,
+                MonotonicClock = () => now, FlushAt = 1
+            };
+        }
+
+        private void Start(bool player = true)
+        {
+            native = new NativeCrashes(fake, player);
+            client = native.Init("key", options, (key, o) => new DuckpanelClient(key, o));
+            host = DuckpanelBehaviour.Attach(client, false, native);
+            client.SaveAndFlush();
+        }
+
+        [TearDown]
+        public void Stop()
+        {
+            server.Close();
+            if (host) UnityEngine.Object.DestroyImmediate(host.gameObject);
+            client?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            Directory.Delete(directory, true);
+        }
+
+        [TestCase(0)]
+        [TestCase(1)]
+        [TestCase(2)]
+        [TestCase(3)]
+        public void FailedInstallStillDelivers(int failure)
+        {
+            fake.Load = _ => failure switch
+            {
+                1 => throw new DllNotFoundException(),
+                2 => throw new EntryPointNotFoundException(),
+                3 => throw new InvalidOperationException(),
+                _ => 0
+            };
+            Start();
+            Assert.IsNull(options.CrashContext);
+            Assert.IsNull(options.NativeSampler);
+            Assert.IsNull(native.Watchdog);
+            client.Track("still-delivered");
+            var request = server.GetContextAsync();
+            Assert.IsTrue(request.Wait(5000));
+            var context = request.Result;
+            using var reader = new StreamReader(new GZipStream(context.Request.InputStream, CompressionMode.Decompress));
+            string body = reader.ReadToEnd();
+            context.Response.StatusCode = 200;
+            context.Response.Close();
+            StringAssert.Contains("still-delivered", body);
+            CollectionAssert.AreEqual(new[] { "duckpanel: native crash capture unavailable" }, warnings);
+        }
+
+        [Test]
+        public void RotationAndConsent()
+        {
+            File.WriteAllText(Crash, "previous");
+            string previous = null;
+            fake.Load = path =>
+            {
+                previous = File.ReadAllText(Path.Combine(directory, "native.prev"));
+                return path == Crash && !File.Exists(path) ? 1 : 0;
+            };
+            Start();
+            Assert.AreEqual("previous", previous);
+            Assert.Greater(fake.Contexts, 0);
+            File.WriteAllText(Crash, "active");
+            var hang = Path.Combine(directory, "hang.json");
+            File.WriteAllText(hang, "saved");
+            client.OptOut();
+            client.SaveAndFlush();
+            Assert.AreEqual(1, fake.Stops);
+            Assert.IsFalse(File.Exists(hang));
+            Assert.AreEqual("", File.ReadAllText(Crash));
+            File.WriteAllText(Crash, "private");
+            string seen = null;
+            fake.Load = path => { seen = File.ReadAllText(path); return 1; };
+            client.OptIn();
+            client.SaveAndFlush();
+            Assert.AreEqual("", seen);
+            Assert.AreEqual(2, fake.Installs);
+        }
+
+        [TestCase(false, true, false)]
+        [TestCase(true, false, false)]
+        [TestCase(true, true, true)]
+        public void Inactive(bool player, bool capture, bool optedOut)
+        {
+            Assert.IsFalse(NativeCrashes.Player);
+            options.CaptureErrors = capture;
+            options.OptOutByDefault = optedOut;
+            File.WriteAllText(Crash, "stale");
+            Start(player);
+            if (!capture || optedOut) Assert.AreEqual("", File.ReadAllText(Crash));
+            host.Tick(0, 1);
+            Assert.AreEqual(0, fake.Installs + fake.Main + fake.Contexts + fake.Samples + fake.Stops);
+            Assert.IsNull(native.Watchdog);
+            if (!optedOut) return;
+            client.OptIn();
+            client.SaveAndFlush();
+            Assert.AreEqual(1, fake.Installs);
+            Assert.IsNotNull(native.Watchdog);
+        }
+
+        [Test]
+        public void BeatsWithoutAllocations()
+        {
+            Start();
+            Assert.AreEqual(0, fake.Main);
+            host.Tick(0, 1);
+            host.Tick(16, 2);
+            Assert.That(() =>
+            {
+                for (int i = 3; i < 1003; i++) host.Tick(i * 16, i);
+            }, Is.Not.AllocatingGCMemory());
+            Assert.AreEqual(1, fake.Main);
+        }
+
+        [Test]
+        public void SuspendsUntilActive()
+        {
+            Start();
+            foreach (Action<bool> pause in new Action<bool>[] {
+                host.OnApplicationPause, value => host.OnApplicationFocus(!value),
+                value => host.EditorPauseChanged(value ? PauseState.Paused : PauseState.Unpaused) })
+            {
+                pause(true);
+                Assert.IsTrue(native.Watchdog.Paused);
+                pause(false);
+                Assert.IsFalse(native.Watchdog.Paused);
+            }
+            client.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            Assert.IsNull(native.Watchdog);
+        }
+
+        [Test]
+        public void MacPlayerOnly()
+        {
+            var importer = (PluginImporter)AssetImporter.GetAtPath(
+                "Packages/io.duckpanel.unity/Plugins/macOS/libduckpanel.dylib");
+            Assert.IsFalse(importer.GetCompatibleWithEditor());
+            Assert.IsFalse(importer.GetCompatibleWithAnyPlatform());
+            Assert.IsTrue(importer.GetCompatibleWithPlatform(BuildTarget.StandaloneOSX));
+            foreach (var target in new[] { BuildTarget.Android, BuildTarget.iOS, BuildTarget.WebGL,
+                BuildTarget.StandaloneLinux64, BuildTarget.StandaloneWindows, BuildTarget.StandaloneWindows64 })
+                Assert.IsFalse(importer.GetCompatibleWithPlatform(target), target.ToString());
+        }
+    }
+}

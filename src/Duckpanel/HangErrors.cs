@@ -15,6 +15,7 @@ internal sealed class HangWatchdog : IDisposable
     private readonly Func<bool> debugging;
     private readonly Thread? thread;
     private volatile bool stopped, paused;
+    internal bool Paused => paused;
     private double beat = double.NaN;
     private double sampled = double.NaN;
 
@@ -65,14 +66,16 @@ internal sealed class HangWatchdog : IDisposable
     public void Dispose()
     {
         stopped = true;
-        thread?.Join();
+        // A sample may be waiting for this worker to persist it.
+        if (!client.OnWorker) thread?.Join();
     }
 }
 
 public sealed partial class DuckpanelClient
 {
-    private readonly Func<string?>? nativeSampler;
+    private Func<string?>? nativeSampler;
     private (NativeStack Stack, JsonObject Context, long Time)? hang;
+    internal bool OnWorker => Thread.CurrentThread == owner;
     internal double HangErrorMs { get; }
     internal bool CanSample => captureErrors && performance.Hangs && HangErrorMs > 0 && nativeSampler != null;
     internal string? SampleMain() => nativeSampler?.Invoke();

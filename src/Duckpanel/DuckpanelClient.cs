@@ -33,6 +33,8 @@ public sealed class DuckpanelOptions
     public double HangThresholdMs { get; set; } = 500;
     /// <summary>Milliseconds before a main-thread hang becomes an error. Nonpositive disables hang errors.</summary>
     public double HangErrorMs { get; set; } = 2000;
+    internal Action<DuckpanelClient, bool>? NativeConsent { get; set; }
+    internal Action? NativeClose { get; set; }
     internal Action<byte[]>? CrashContext { get; set; }
     internal Func<string?>? NativeSampler { get; set; }
     /// <summary>Request screenshots on eligible errors where supported. Off by default.</summary>
@@ -132,6 +134,8 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
     private readonly Action<string> logger;
     private readonly Ttl? lifetime;
     private readonly int threshold, limit, interval;
+    private readonly Action<DuckpanelClient, bool>? nativeConsent;
+    private readonly Action? nativeClose;
     private volatile bool closed;
 
     // Only the worker touches delivery state, including completion of HTTP attempts.
@@ -168,6 +172,8 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
         sampleRate = ValidateRate(options.PerformanceSampleRate);
         HangThreshold = ValidateHangThreshold(options.HangThresholdMs);
         captureErrors = options.CaptureErrors;
+        nativeConsent = options.NativeConsent;
+        nativeClose = options.NativeClose;
         crashContext = options.CrashContext;
         awaitingRecovery = crashContext != null;
         nativeSampler = options.NativeSampler;
@@ -254,7 +260,7 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
         {
             if (!closed)
             {
-                Post(() => { DrainFrames(); EndWindow(); ReleaseReports(); Build(); closeCutoff = clock.ElapsedMilliseconds; });
+                Post(() => { nativeClose?.Invoke(); DrainFrames(); EndWindow(); ReleaseReports(); Build(); closeCutoff = clock.ElapsedMilliseconds; });
                 closed = true;
             }
         }
@@ -280,6 +286,7 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
         sampled = state.Sample < sampleRate;
         state.AnonymousId ??= state.DistinctId;
         optedOut = state.OptedOut ?? optedOut;
+        nativeConsent?.Invoke(this, !optedOut);
         if (optedOut) ClearPending();
         state.Trim(limit);
         Build();
