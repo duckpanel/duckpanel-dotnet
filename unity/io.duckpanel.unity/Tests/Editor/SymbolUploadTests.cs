@@ -163,6 +163,132 @@ namespace Duckpanel.Unity.Tests
             });
         }
 
+        private void Android(bool export = false, string output = null)
+        {
+            SymbolUpload.RunAndroid(output ?? Path.Combine(build, "Game.aab"), DateTime.UtcNow.AddMinutes(-1),
+                export, key => key == "DUCKPANEL_UPLOAD_TOKEN" ? Token : key == "DUCKPANEL_URL" ? url : null,
+                (line, warning) =>
+                {
+                    logs.Add(line);
+                    if (warning) warnings.Add(line);
+                });
+        }
+
+        private static byte[] Elf(string section, byte first)
+        {
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream);
+            writer.Write(0x464c457f);
+            writer.Write((byte)2);
+            writer.Write((byte)1);
+            stream.Position = 40;
+            writer.Write(256L);
+            stream.Position = 58;
+            writer.Write((ushort)64);
+            writer.Write((ushort)4);
+            writer.Write((ushort)1);
+            byte[] names = Encoding.ASCII.GetBytes("\0" + section + "\0");
+            stream.Position = 64;
+            writer.Write(names);
+            stream.Position = 128;
+            writer.Write(4);
+            writer.Write(8);
+            writer.Write(3);
+            writer.Write(0x00554e47);
+            writer.Write(new byte[] { first, 13, 206, 185, 167, 38, 54, 103 });
+            void Section(int nameOffset, int type, long offset, long size)
+            {
+                writer.Write(nameOffset);
+                writer.Write(type);
+                stream.Position += 16;
+                writer.Write(offset);
+                writer.Write(size);
+                stream.Position += 24;
+            }
+            stream.Position = 320;
+            Section(0, 3, 64, names.Length);
+            Section(0, 7, 128, 24);
+            Section(1, section == ".symtab" ? 2 : 1, 160, 24);
+            stream.SetLength(512);
+            return stream.ToArray();
+        }
+
+        private string Archive => Path.Combine(build, "Game-1-v1-release.symbols.zip");
+
+        [Test]
+        public void AndroidPrefersDebugInfoAndKeepsShortId()
+        {
+            byte[] full = Elf(".debug_info", 0xb3);
+            using (var archive = ZipFile.Open(Archive, ZipArchiveMode.Create))
+            {
+                void Add(string file, byte[] bytes)
+                {
+                    using var entry = archive.CreateEntry("arm64-v8a/" + file).Open();
+                    entry.Write(bytes, 0, bytes.Length);
+                }
+                Add("libil2cpp.so.sym", Elf(".symtab", 0xb3));
+                Add("libil2cpp.so.dbg", full);
+                Add("libother.so", Elf(".text", 1));
+                Add("libbad.so", new byte[64]);
+            }
+            Android();
+            Assert.AreEqual(2, calls, string.Join(",", logs));
+            Assert.AreEqual(1, puts);
+            Assert.AreEqual("libil2cpp.so", name);
+            CollectionAssert.AreEqual(full, body);
+            using var sha = SHA256.Create();
+            Assert.AreEqual(string.Concat(sha.ComputeHash(full).Select(b => b.ToString("x2"))), fingerprint);
+            StringAssert.Contains("(b30dceb9a7263667)", logs.Single());
+            Assert.IsEmpty(warnings);
+            reject = 401;
+            Android();
+            StringAssert.Contains("[redacted]", warnings.Single());
+        }
+
+        [Test]
+        public void AndroidPublicSymbolsPerId()
+        {
+            using (var archive = ZipFile.Open(Archive, ZipArchiveMode.Create))
+                foreach (byte id in new byte[] { 1, 2 })
+                {
+                    using var entry = archive.CreateEntry(id + "/libunity.so").Open();
+                    byte[] bytes = Elf(".symtab", id);
+                    entry.Write(bytes, 0, bytes.Length);
+                }
+            Android();
+            Assert.AreEqual(2, puts);
+            Assert.IsEmpty(warnings);
+        }
+
+        [Test]
+        public void AndroidMissingOrStale()
+        {
+            File.WriteAllText(Archive, "old");
+            File.SetLastWriteTimeUtc(Archive, DateTime.UtcNow.AddDays(-1));
+            Android();
+            StringAssert.Contains("Debug Symbols", warnings.Single());
+            Assert.Zero(calls);
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void AndroidExport(bool flag)
+        {
+            Android(flag, flag ? null : build);
+            StringAssert.Contains("CLI", logs.Single());
+            Assert.IsEmpty(warnings);
+            Assert.Zero(calls);
+        }
+
+        [Test]
+        public void AndroidCorrupt()
+        {
+            File.WriteAllText(Archive, "bad");
+            Assert.DoesNotThrow(() => Android());
+            Assert.AreEqual(1, warnings.Count);
+            Assert.Zero(calls);
+        }
+
         [Test]
         public void UploadOnce()
         {

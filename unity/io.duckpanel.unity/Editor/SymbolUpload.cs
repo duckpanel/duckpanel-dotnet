@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -24,18 +25,23 @@ namespace Duckpanel.Unity.Editor
     {
         public int callbackOrder => 1000;
 
+
         public void OnPostprocessBuild(BuildReport report)
         {
             try
             {
-                if (report.summary.platform != BuildTarget.StandaloneOSX) return;
-                string app = report.summary.outputPath;
-                Run(Path.GetDirectoryName(app), app, null, Environment.GetEnvironmentVariable,
-                    (line, warning) =>
-                    {
-                        if (warning) Debug.LogWarning(line);
-                        else Debug.Log(line);
-                    });
+                void Logger(string line, bool warning)
+                {
+                    if (warning) Debug.LogWarning(line);
+                    else Debug.Log(line);
+                }
+                var summary = report.summary;
+                string app = summary.outputPath;
+                if (summary.platform == BuildTarget.Android)
+                    RunAndroid(app, summary.buildStartedAt.ToUniversalTime(), EditorUserBuildSettings.exportAsGoogleAndroidProject,
+                        Environment.GetEnvironmentVariable, Logger);
+                else if (summary.platform == BuildTarget.StandaloneOSX)
+                    Run(Path.GetDirectoryName(app), app, null, Environment.GetEnvironmentVariable, Logger);
             }
             catch (Exception)
             {
@@ -43,8 +49,11 @@ namespace Duckpanel.Unity.Editor
             }
         }
 
+        internal static void RunAndroid(string output, DateTime startUtc, bool export, Func<string, string> env,
+            Action<string, bool> logger) => Run(null, output, null, env, logger, startUtc, export);
+
         internal static void Run(string folder, string app, string engine, Func<string, string> env,
-            Action<string, bool> logger)
+            Action<string, bool> logger, DateTime? androidStart = null, bool export = false)
         {
             string token = null;
             void Log(string message, bool warning = false)
@@ -72,6 +81,100 @@ namespace Duckpanel.Unity.Editor
                     Timeout = TimeSpan.FromMinutes(30)
                 };
                 client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+                bool Upload(string filename, string label, string hash, Stream file, Func<Stream> reopen)
+                {
+                    using var check = Send(client, "symbols/check?fingerprint=" + hash, null);
+                    if (check.StatusCode == HttpStatusCode.OK)
+                    {
+                        using var json = check.Content.ReadAsStreamAsync().GetAwaiter().GetResult();
+                        var result = (Result)new DataContractJsonSerializer(typeof(Result)).ReadObject(json);
+                        string state = result.state;
+                        if (string.IsNullOrEmpty(state)) throw new InvalidDataException();
+                        Log(label + " already there (" + state + ")", state == "failed" || state == "too_large");
+                        return false;
+                    }
+
+                    bool Stop(HttpResponseMessage response)
+                    {
+                        int status = (int)response.StatusCode;
+                        string reason = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                        reason = reason.Replace(token, "[redacted]");
+                        if (reason.Length > 200) reason = reason.Substring(0, 200);
+                        Log($"{label} HTTP {status} {reason}", true);
+                        return status == 401 || status == 409 || status == 503;
+                    }
+
+                    if (check.StatusCode != HttpStatusCode.NotFound)
+                    {
+                        return Stop(check);
+                    }
+
+                    string name = Uri.EscapeDataString(filename);
+                    using var put = Send(client, $"symbols?name={name}&fingerprint={hash}", file, reopen);
+                    if (put.StatusCode == HttpStatusCode.OK || put.StatusCode == HttpStatusCode.Accepted)
+                        Log("uploaded " + label);
+                    else return Stop(put);
+                    return false;
+                }
+
+                if (androidStart.HasValue)
+                {
+                    if (export || Directory.Exists(app))
+                    {
+                        Log("exported Gradle project; use the Duckpanel CLI to upload Android symbols");
+                        return;
+                    }
+                    var zip = new DirectoryInfo(Path.GetDirectoryName(Path.GetFullPath(app)))
+                        .EnumerateFiles("*.symbols.zip")
+                        .Where(f => f.LastWriteTimeUtc >= androidStart.Value)
+                        .OrderByDescending(f => f.LastWriteTimeUtc).FirstOrDefault();
+                    if (zip == null)
+                    {
+                        Log("no symbols.zip; set Build Profiles/Build Settings → Android → Debug Symbols " +
+                            "to Public or Full with format Zip", true);
+                        return;
+                    }
+                    using var archive = ZipFile.OpenRead(zip.FullName);
+                    var selected = new Dictionary<string, (ZipArchiveEntry entry, bool full, string hash)>();
+                    foreach (var entry in archive.Entries)
+                    {
+                        if (entry.Length < 52) continue;
+                        if (entry.Length > 2L * 1024 * 1024 * 1024)
+                        {
+                            Log(entry.Name + " exceeds 2 GiB, skipped", true);
+                            continue;
+                        }
+                        try
+                        {
+                            var symbol = Inspect(entry);
+                            if (symbol.id == null) continue;
+                            if (!selected.TryGetValue(symbol.id, out var old) || symbol.full && !old.full)
+                                selected[symbol.id] = (entry, symbol.full, symbol.hash);
+                        }
+                        catch (Exception e)
+                        {
+                            Log(entry.Name + " inspection failed (" + e.GetType().Name + ")", true);
+                        }
+                    }
+                    foreach (var pair in selected)
+                    {
+                        var entry = pair.Value.entry;
+                        string name = entry.Name;
+                        if (name.EndsWith(".dbg", StringComparison.Ordinal) || name.EndsWith(".sym", StringComparison.Ordinal))
+                            name = Path.GetFileNameWithoutExtension(name);
+                        string label = name + " (" + pair.Key + ")";
+                        try
+                        {
+                            if (Upload(name, label, pair.Value.hash, null, entry.Open)) return;
+                        }
+                        catch (Exception e)
+                        {
+                            Log(label + " upload failed (" + e.GetType().Name + ")", true);
+                        }
+                    }
+                    return;
+                }
                 engine ??= PlaybackEngine();
                 foreach (string path in Files(folder, app, engine))
                 {
@@ -90,38 +193,7 @@ namespace Duckpanel.Unity.Editor
                         using var file = File.OpenRead(path);
                         using var sha = SHA256.Create();
                         string hash = BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "").ToLowerInvariant();
-                        using var check = Send(client, "symbols/check?fingerprint=" + hash, null);
-                        if (check.StatusCode == HttpStatusCode.OK)
-                        {
-                            using var json = check.Content.ReadAsStreamAsync().GetAwaiter().GetResult();
-                            var result = (Result)new DataContractJsonSerializer(typeof(Result)).ReadObject(json);
-                            string state = result.state;
-                            if (string.IsNullOrEmpty(state)) throw new InvalidDataException();
-                            Log(label + " already there (" + state + ")", state == "failed" || state == "too_large");
-                            continue;
-                        }
-
-                        bool Stop(HttpResponseMessage response)
-                        {
-                            int status = (int)response.StatusCode;
-                            string reason = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
-                            reason = reason.Replace(token, "[redacted]");
-                            if (reason.Length > 200) reason = reason.Substring(0, 200);
-                            Log($"{label} HTTP {status} {reason}", true);
-                            return status == 401 || status == 409 || status == 503;
-                        }
-
-                        if (check.StatusCode != HttpStatusCode.NotFound)
-                        {
-                            if (Stop(check)) return;
-                            continue;
-                        }
-
-                        string name = Uri.EscapeDataString(Path.GetFileName(path));
-                        using var put = Send(client, $"symbols?name={name}&fingerprint={hash}", file);
-                        if (put.StatusCode == HttpStatusCode.OK || put.StatusCode == HttpStatusCode.Accepted)
-                            Log("uploaded " + label);
-                        else if (Stop(put)) return;
+                        if (Upload(Path.GetFileName(path), label, hash, file, null)) return;
                     }
                     catch (Exception e)
                     {
@@ -135,6 +207,75 @@ namespace Duckpanel.Unity.Editor
             }
         }
 
+        // Zip entries cannot seek. Spool one at a time while hashing so section headers
+        // at the end can reference earlier notes and names. Reopen only winners for PUT.
+        private static (string id, bool full, string hash) Inspect(ZipArchiveEntry entry)
+        {
+            using var temp = new FileStream(Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()),
+                FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 8192, FileOptions.DeleteOnClose);
+            using var sha = SHA256.Create();
+            using (var input = entry.Open())
+            using (var hashing = new CryptoStream(temp, sha, CryptoStreamMode.Write, true))
+                input.CopyTo(hashing);
+            temp.Position = 0;
+            using var reader = new BinaryReader(temp);
+            if (temp.Length < 52 || reader.ReadUInt32() != 0x464c457f) return default;
+            int format = reader.ReadByte();
+            if ((format != 1 && format != 2) || reader.ReadByte() != 1) return default;
+            bool wide = format == 2;
+            long Field() => wide ? reader.ReadInt64() : reader.ReadUInt32();
+            temp.Position = wide ? 40 : 32;
+            long table = Field();
+            temp.Position = wide ? 58 : 46;
+            int stride = reader.ReadUInt16(), count = reader.ReadUInt16(), names = reader.ReadUInt16();
+            if (stride < (wide ? 64 : 40) || names >= count || table < 0 ||
+                table > temp.Length - (long)stride * count) return default;
+
+            (uint name, uint type, long offset, long size) Section(int index)
+            {
+                temp.Position = table + (long)index * stride;
+                uint name = reader.ReadUInt32(), type = reader.ReadUInt32();
+                temp.Position += wide ? 16 : 8;
+                return (name, type, Field(), Field());
+            }
+
+            var strings = Section(names);
+            bool Valid(long offset, long size) => offset >= 0 && size > 0 && offset <= temp.Length - size;
+            if (!Valid(strings.offset, strings.size)) return default;
+            string id = null;
+            bool full = false, symbols = false;
+            for (int i = 1; i < count; i++)
+            {
+                var section = Section(i);
+                if (section.type == 8 || !Valid(section.offset, section.size)) continue; // SHT_NOBITS
+                if (section.name < strings.size)
+                {
+                    temp.Position = strings.offset + section.name;
+                    string name = System.Text.Encoding.ASCII.GetString(
+                        reader.ReadBytes((int)Math.Min(12, strings.size - section.name)));
+                    full |= name.StartsWith(".debug_info\0", StringComparison.Ordinal);
+                    symbols |= name.StartsWith(".symtab\0", StringComparison.Ordinal);
+                }
+                if (section.type != 7) continue; // SHT_NOTE
+                long end = section.offset + section.size;
+                temp.Position = section.offset;
+                while (temp.Position <= end - 12)
+                {
+                    long owner = reader.ReadUInt32(), length = reader.ReadUInt32();
+                    uint type = reader.ReadUInt32();
+                    long descriptor = temp.Position + ((owner + 3) & ~3L);
+                    if (descriptor + length > end) break;
+                    if (owner == 4 && type == 3 && length > 0 && length <= 1024 &&
+                        reader.ReadUInt32() == 0x00554e47) // GNU, NT_GNU_BUILD_ID
+                        id = Hex(reader.ReadBytes((int)length));
+                    temp.Position = descriptor + ((length + 3) & ~3L);
+                }
+            }
+            return id != null && (full || symbols) ? (id, full, Hex(sha.Hash)) : default;
+        }
+
+        private static string Hex(byte[] bytes) => BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant();
+
         private static string PlaybackEngine() =>
             BuildPipeline.GetPlaybackEngineDirectory(BuildTarget.StandaloneOSX, BuildOptions.None);
 
@@ -144,15 +285,17 @@ namespace Duckpanel.Unity.Editor
             [DataMember] public string state = null;
         }
 
-        private static HttpResponseMessage Send(HttpClient client, string route, Stream file)
+        private static HttpResponseMessage Send(HttpClient client, string route, Stream file, Func<Stream> reopen = null)
         {
             for (int attempt = 0; ; attempt++)
             {
-                using var request = new HttpRequestMessage(file == null ? HttpMethod.Get : HttpMethod.Put, route);
-                if (file != null)
+                using var opened = reopen?.Invoke();
+                var source = opened ?? file;
+                using var request = new HttpRequestMessage(source == null ? HttpMethod.Get : HttpMethod.Put, route);
+                if (source != null)
                 {
-                    file.Position = 0;
-                    request.Content = new CompressedFile(file);
+                    if (opened == null) file.Position = 0;
+                    request.Content = new CompressedFile(source);
                 }
                 var response = client.SendAsync(request).GetAwaiter().GetResult();
                 if ((int)response.StatusCode != 429 || attempt != 0) return response;
