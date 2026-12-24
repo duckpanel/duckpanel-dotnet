@@ -159,8 +159,7 @@ public sealed partial class DuckpanelClient
         var props = FitReport(report);
         session = nextSession;
         lastEvent = now;
-        Enqueue(Wire.Event("$error", time, state.DistinctId, props, lifetime?.EventDays(now)));
-        Build();
+        SubmitReport(Wire.Event("$error", time, state.DistinctId, props, lifetime?.EventDays(now)));
     }
 
     private static string Cut(string text, int max = 1024)

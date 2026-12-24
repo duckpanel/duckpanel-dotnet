@@ -31,6 +31,21 @@ public sealed class DuckpanelOptions
 
     /// <summary>Minimum hang duration in milliseconds. Defaults to 500 and cannot be below 250.</summary>
     public double HangThresholdMs { get; set; } = 500;
+    /// <summary>Request screenshots on eligible errors where supported. Off by default.</summary>
+    public bool AttachScreenshot { get; set; }
+    /// <summary>Include recent device logs on eligible errors. Off by default.</summary>
+    public bool AttachLogs { get; set; }
+    /// <summary>Which errors can carry attachments. Defaults to unhandled errors.</summary>
+    public AttachOn AttachOn { get; set; }
+    /// <summary>Screen names to exclude from screenshots. Only * is a wildcard.</summary>
+    public IList<string>? NoScreenshotOn { get; set; }
+    /// <summary>Mask sensitive regions before encoding screenshots. Defaults to true.</summary>
+    public bool Mask { get; set; } = true;
+    /// <summary>Return false to veto an attachment before capture.</summary>
+    public Func<AttachmentInfo, bool>? BeforeAttachment { get; set; }
+    internal Action<ScreenshotRequest>? ScreenshotSource { get; set; }
+    internal Func<bool>? NoCaptureShown { get; set; }
+
     public bool CaptureErrors { get; set; } = true;
     /// <summary>Edit an error report or return null to discard it. Values may be string,
     /// long, double, bool, null, IDictionary&lt;string, object?&gt; or IList&lt;object?&gt;.
@@ -150,6 +165,14 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
         HangThreshold = ValidateHangThreshold(options.HangThresholdMs);
         captureErrors = options.CaptureErrors;
         beforeSend = options.BeforeSend;
+        screenshotSource = options.AttachScreenshot ? options.ScreenshotSource : null;
+        if (options.AttachScreenshot && screenshotSource == null)
+            Warn("duckpanel: screenshots are not available here");
+        attachOn = options.AttachOn;
+        mask = options.Mask;
+        excludedScreens = options.NoScreenshotOn?.Where(name => name != null).ToArray() ?? Array.Empty<string>();
+        noCaptureShown = options.NoCaptureShown;
+        beforeAttachment = options.BeforeAttachment;
         environment = options.Environment;
         lifetime = Ttl.Validate(options.Ttl, utcNow(), Warn);
         storage = new Storage(projectKey, options.StorageDirectory, Warn);
@@ -208,12 +231,12 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
     public void Flush() => Post(Build);
 
     // Background callbacks must wait for the outbox write, but never for HTTP.
-    internal void SaveAndFlush() => Persist(() => { DrainFrames(); EndWindow(); Build(); });
+    internal void SaveAndFlush() => Persist(() => { DrainFrames(); EndWindow(); ReleaseReports(); Build(); });
 
     public Task FlushAsync()
     {
         var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        return Post(() => { Build(); flushes.Add(done); }) ? done.Task : worker;
+        return Post(() => { ReleaseReports(); Build(); flushes.Add(done); }) ? done.Task : worker;
     }
 
     public ValueTask DisposeAsync()
@@ -222,7 +245,7 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
         {
             if (!closed)
             {
-                Post(() => { DrainFrames(); EndWindow(); Build(); closeCutoff = clock.ElapsedMilliseconds; });
+                Post(() => { DrainFrames(); EndWindow(); ReleaseReports(); Build(); closeCutoff = clock.ElapsedMilliseconds; });
                 closed = true;
             }
         }
@@ -267,7 +290,7 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
                 }
                 command();
             }
-            long summaryDeadline = CheckWindow();
+            long summaryDeadline = Math.Min(CheckWindow(), ReleaseReports(expiredOnly: true));
             if (clock.ElapsedMilliseconds >= deadline) Build();
             if (dirty || clock.ElapsedMilliseconds >= snapshotDeadline)
             {
