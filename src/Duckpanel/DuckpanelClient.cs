@@ -94,7 +94,7 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
         }
     }
 
-    private readonly Queue<Action> commands = new();
+    private readonly Queue<Action> commands = new(4);
     private readonly SemaphoreSlim signal = new(0, 1);
     private readonly Task worker;
     private readonly List<TaskCompletionSource<bool>> saves = new();
@@ -106,7 +106,7 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
     private readonly Action<string> logger;
     private readonly Ttl? lifetime;
     private readonly int threshold, limit, interval;
-    private bool closed;
+    private volatile bool closed;
 
     // Only the worker touches delivery state, including completion of HTTP attempts.
     private DeliveryState state = null!;
@@ -130,6 +130,7 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
         limit = Clamp(options.MaxQueuedEvents, 100, 100000, "max_queued_events");
         interval = Clamp(options.FlushInterval.TotalMilliseconds, 1000, 600000, "flush_interval");
         utcNow = options.UtcNow;
+        drainFrames = DrainFrames;
         monotonicClock = options.MonotonicClock ?? (() => clock.Elapsed.TotalMilliseconds);
         optedOut = options.OptOutByDefault;
         automatic = AutomaticProperties(options);
@@ -197,7 +198,7 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
     public void Flush() => Post(Build);
 
     // Background callbacks must wait for the outbox write, but never for HTTP.
-    internal void SaveAndFlush() => Persist(() => { EndWindow(); Build(); });
+    internal void SaveAndFlush() => Persist(() => { DrainFrames(); EndWindow(); Build(); });
 
     public Task FlushAsync()
     {
@@ -211,7 +212,7 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
         {
             if (!closed)
             {
-                Post(() => { EndWindow(); Build(); closeCutoff = clock.ElapsedMilliseconds; });
+                Post(() => { DrainFrames(); EndWindow(); Build(); closeCutoff = clock.ElapsedMilliseconds; });
                 closed = true;
             }
         }

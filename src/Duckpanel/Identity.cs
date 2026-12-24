@@ -91,8 +91,17 @@ public sealed partial class DuckpanelClient
 
     /// <summary>Sets the current screen, sent as given on error reports, and adds a screen crumb.
     /// Keep ids out of the name; use <see cref="RouteName"/> for paths.</summary>
-    public void Screen(string name) => Post(() =>
+    public void Screen(string name)
     {
+        lock (commands)
+        {
+            if (Post(() => SetScreen(name))) screenBoundaries.Enqueue(acceptedFrames);
+        }
+    }
+
+    private void SetScreen(string name)
+    {
+        DrainFrames(changingScreen: true);
         if (string.IsNullOrEmpty(name))
         {
             Warn("duckpanel: screen requires a name");
@@ -106,7 +115,7 @@ public sealed partial class DuckpanelClient
         if (optedOut) return;
         try { AddCrumb(utcNow().ToUnixTimeMilliseconds(), screenName, null); }
         catch (Exception) { Warn("duckpanel: cannot record screen"); }
-    });
+    }
 
     public void OptOut() => SetConsent(true);
     public void OptIn() => SetConsent(false);
@@ -119,6 +128,7 @@ public sealed partial class DuckpanelClient
         if (value)
         {
             timers.Clear();
+            lock (commands) pendingCount = 0;
             ClearWindow();
             ClearPending();
         }

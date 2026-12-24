@@ -27,12 +27,55 @@ public sealed partial class DuckpanelClient
         return i;
     }
 
-    internal void RecordFrame(double ms) => Post(() => Measure(PerformanceKind.Frames, ms));
+    private readonly Action drainFrames;
+    private volatile bool windowOpen;
+    private (double[] Times, double[] Values) pending = (new double[1024], new double[1024]);
+    private (double[] Times, double[] Values) draining = (new double[1024], new double[1024]);
+    private int pendingCount;
+    private long acceptedFrames;
+    private readonly Queue<long> screenBoundaries = new();
+
+    internal void RecordFrame(double ms)
+    {
+        if (closed || ReadTimerClock() is not double at) return;
+        lock (commands)
+        {
+            if (closed || optedOut || pendingCount == pending.Values.Length) return;
+            pending.Times[pendingCount] = at;
+            pending.Values[pendingCount++] = ms;
+            acceptedFrames++;
+            if (pendingCount == 120 || (pendingCount == 1 && !windowOpen)) Post(drainFrames);
+        }
+    }
+
+    private void DrainFrames() => DrainFrames(false);
+
+    private void DrainFrames(bool changingScreen)
+    {
+        int count;
+        lock (commands)
+        {
+            // A queued screen change may already have frames on both sides of it.
+            long end = screenBoundaries.Count == 0 ? acceptedFrames : screenBoundaries.Peek();
+            if (changingScreen) screenBoundaries.Dequeue();
+            count = (int)Math.Max(0, end - (acceptedFrames - pendingCount));
+            if (count == 0) return;
+            (pending, draining) = (draining, pending);
+            pendingCount -= count;
+            if (pendingCount > 0)
+            {
+                Array.Copy(draining.Times, count, pending.Times, 0, pendingCount);
+                Array.Copy(draining.Values, count, pending.Values, 0, pendingCount);
+            }
+        }
+        for (int i = 0; i < count; i++)
+            Measure(PerformanceKind.Frames, draining.Values[i], at: draining.Times[i]);
+    }
 
     internal void RecordCall(string endpoint, string method, double ms, int? status) =>
         Post(() => Measure(PerformanceKind.Network, ms, endpoint, method, status));
 
-    private void Measure(PerformanceKind kind, double ms, string endpoint = "", string method = "", int? status = null)
+    private void Measure(PerformanceKind kind, double ms, string endpoint = "", string method = "", int? status = null, double? at = null)
     {
         if (!Measures(kind)) return;
         try
@@ -43,9 +86,10 @@ public sealed partial class DuckpanelClient
                 Warn("duckpanel: invalid performance duration");
                 return;
             }
-            double now = monotonicClock();
+            double now = at ?? monotonicClock();
             if (now >= windowEnd) EndWindow();
             windowEnd ??= now + 60000;
+            windowOpen = true;
             bool frame = kind == PerformanceKind.Frames;
             var histogram = frame
                 ? Group(frames, screenName ?? "unknown", 10, "other")
@@ -77,6 +121,7 @@ public sealed partial class DuckpanelClient
 
     private long CheckWindow()
     {
+        DrainFrames();
         if (windowEnd.HasValue && ReadTimerClock() is double now)
         {
             double remaining = windowEnd.Value - now;
@@ -88,6 +133,7 @@ public sealed partial class DuckpanelClient
 
     private void ClearWindow()
     {
+        windowOpen = false;
         windowEnd = null;
         frames.Clear();
         calls.Clear();
