@@ -156,11 +156,60 @@ catch (Exception error)
 }
 ```
 
+## Native crashes
+
+Install the Unity package from OpenUPM or choose **Add package from tarball**.
+A Git URL is unsupported. Git lacks both `Duckpanel.dll` and `libduckpanel.dylib`.
+Without the dylib, the SDK warns once (`duckpanel: native crash capture unavailable`)
+and continues without native capture or hang errors.
+
+On macOS players, the plugin records SIGSEGV, SIGBUS, SIGILL, SIGFPE,
+SIGTRAP, SIGABRT and SIGSYS. The SDK reports the crash on the next launch.
+On Mono, a managed null reference never becomes a native report.
+Unity logs uncaught exceptions and the managed hook reports them.
+A debugger can intercept a signal. Test crashes with the debugger detached.
+A crash reporter installed later can replace the handler. Duckpanel misses
+the crash unless that reporter forwards the signal.
+
+Native crashes and hangs include no screenshot or game log.
+Native capture does not yet support iOS, Android, Windows or Linux.
+
+The error's message is sent as it is. To remove anything private from it, edit `$error_message` in `BeforeSend`.
+
+## Hang errors
+
+On macOS players only, the SDK samples the main thread after
+`HangErrorMs` (default 2000 ms). It skips sampling under a debugger.
+Mono supplies method names. IL2CPP is untested.
+If the game resumes, the SDK reports a nonfatal `Hang`.
+If the player dies during the freeze, the next launch reports a fatal
+`Hang` unless a native crash takes precedence.
+
+Set `HangErrorMs = 0` to keep only the `$hang` duration.
+Set `Performance.Hangs = false` to stop both.
+
+## Readable native crashes
+
+Set `DUCKPANEL_UPLOAD_TOKEN` in the Unity build environment.
+After a macOS player build, the Editor uploads the DWARF files from
+dSYM bundles in the build and backup folders. It also uploads
+`UnityPlayer.dSYM` only when its UUID matches the player.
+That upload is about 400 MB for arm64 Mono. The fingerprint check
+lets you send it once per Unity version. IL2CPP is untested.
+
+`DUCKPANEL_URL` defaults to `https://ingest.duckpanel.io`.
+Without a token, the build skips uploads. Set `DUCKPANEL_UPLOAD_SYMBOLS=false`
+to skip them even with a token. Upload failures warn and the build continues.
+
+## Exit records
+
+macOS has no exit records.
+
 ## Conformance
 
 Meets duckpanel contract 1.3. See the [rule report](https://github.com/duckpanel/duckpanel-dotnet/blob/main/docs/conformance/contract-1.3.txt).
 The headless core has no shell lifecycle callbacks or browser beacons.
-Automatic error hooks require native tests.
+Run `./scripts/unity-player-test.sh` to test crash and hang capture in a macOS Mono player.
 
 ## Development
 

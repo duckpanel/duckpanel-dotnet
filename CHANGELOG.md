@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Notable** — Unity now includes a universal macOS plugin that reports native player crashes on the next launch.
+- Set `HangErrorMs` to control hang errors in macOS players. It defaults to 2000 ms. Zero disables hang errors.
+- Unity can upload debug symbols after macOS player builds when `DUCKPANEL_UPLOAD_TOKEN` is set.
+
 - Unity can attach masked screenshots and recent game logs to exception reports.
   Both are off by default.
 
