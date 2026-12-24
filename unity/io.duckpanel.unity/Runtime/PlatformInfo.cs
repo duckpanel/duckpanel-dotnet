@@ -9,6 +9,7 @@ namespace Duckpanel.Unity
     internal sealed class PlatformInfo
     {
         internal RuntimePlatform Platform;
+        internal bool Mobile => Platform is RuntimePlatform.IPhonePlayer or RuntimePlatform.Android;
         internal string OperatingSystem, Version, Model;
         internal int Width, Height;
         internal bool Development;

@@ -1,4 +1,5 @@
 using UnityEngine;
+using UnityEngine.SceneManagement;
 #if UNITY_EDITOR
 using UnityEditor;
 #endif
@@ -8,7 +9,19 @@ namespace Duckpanel.Unity
     [DefaultExecutionOrder(int.MinValue)]
     internal sealed class DuckpanelBehaviour : MonoBehaviour
     {
+        private static DuckpanelBehaviour earlyHost;
         private DuckpanelClient client;
+        private bool coldMeasured;
+        private int? firstFrame;
+        private double? coldMs;
+        private double loadStart, warmStart;
+        private int? loadFrame, warmFrame;
+        private bool Active => !paused && !unfocused && !editorPaused;
+
+        internal bool Mobile;
+        internal System.Func<int> FrameCount = () => Time.frameCount;
+        internal System.Func<double> SinceStartMs = () => Time.realtimeSinceStartupAsDouble * 1000;
+
         private double last = double.NaN;
         private int lastFrame;
         private bool paused;
@@ -23,12 +36,20 @@ namespace Duckpanel.Unity
 
         internal Application.LogCallback LogHandler { get; private set; }
 
-        internal static DuckpanelBehaviour Attach(DuckpanelClient client)
+        private static DuckpanelBehaviour CreateHost()
         {
             var host = new GameObject("Duckpanel");
             if (Application.isPlaying) Object.DontDestroyOnLoad(host);
-            else host.hideFlags = HideFlags.HideAndDontSave;
-            var behaviour = host.AddComponent<DuckpanelBehaviour>();
+            host.hideFlags = HideFlags.HideAndDontSave;
+            return host.AddComponent<DuckpanelBehaviour>();
+        }
+
+        internal static DuckpanelBehaviour CreateEarlyHost() => earlyHost = CreateHost();
+
+        internal static DuckpanelBehaviour Attach(DuckpanelClient client, bool mobile = false)
+        {
+            var behaviour = earlyHost ? earlyHost : CreateHost();
+            behaviour.Mobile = mobile;
             behaviour.client = client;
 #if UNITY_EDITOR
             EditorApplication.pauseStateChanged += behaviour.EditorPauseChanged;
@@ -38,27 +59,77 @@ namespace Duckpanel.Unity
                 behaviour.LogHandler = new UnityLog(client).Handle;
                 Application.logMessageReceivedThreaded += behaviour.LogHandler;
             }
+            var name = SceneManager.GetActiveScene().name;
+            if (!string.IsNullOrEmpty(name)) client.Screen(name);
+            SceneManager.activeSceneChanged += behaviour.ActiveSceneChanged;
+            behaviour.SendColdStart();
             return behaviour;
+        }
+
+        private void ActiveSceneChanged(Scene previous, Scene next) => SceneChanged(next.name, Time.frameCount);
+
+        internal void SceneChanged(string name, int frame)
+        {
+            client.Screen(name);
+            loadFrame = null;
+            if (!Active || !client.Measures(PerformanceKind.ScreenLoad)) return;
+            loadStart = client.MonotonicNow();
+            loadFrame = frame;
+        }
+
+        private void SendColdStart()
+        {
+            if (client == null || !coldMs.HasValue) return;
+            if (client.Measures(PerformanceKind.AppStart)) client.RecordAppStart(coldMs.Value, "cold");
+            coldMs = null;
         }
 
         private void OnDestroy()
         {
+            if (ReferenceEquals(this, earlyHost)) earlyHost = null;
+            SceneManager.activeSceneChanged -= ActiveSceneChanged;
 #if UNITY_EDITOR
             EditorApplication.pauseStateChanged -= EditorPauseChanged;
 #endif
             if (LogHandler != null) Application.logMessageReceivedThreaded -= LogHandler;
         }
 
-        private void Update() => Tick(client.MonotonicNow(), Time.frameCount);
+        private void Update() => Tick(client?.MonotonicNow() ?? 0, Time.frameCount);
 
         internal void Tick(double now, int frame)
         {
-            if (client.IsClosed) return;
+            if (client != null && client.IsClosed) return;
+            if (client != null) MeasureFrame(now, frame);
+            if (ReferenceEquals(this, earlyHost) && !coldMeasured)
+            {
+                firstFrame ??= frame;
+                if (frame > firstFrame)
+                {
+                    coldMeasured = true;
+                    coldMs = SinceStartMs();
+                    SendColdStart();
+                }
+            }
+            if (client == null) return;
+            if (Active && frame > warmFrame)
+            {
+                warmFrame = null;
+                client.RecordAppStart(now - warmStart, "warm");
+            }
+            if (Active && frame > loadFrame)
+            {
+                loadFrame = null;
+                client.RecordScreenLoad(now - loadStart);
+            }
+        }
+
+        private void MeasureFrame(double now, int frame)
+        {
             double ms = now - last;
             bool consecutive = frame == lastFrame + 1;
             last = now;
             lastFrame = frame;
-            if (!consecutive || double.IsNaN(ms) || paused || unfocused || editorPaused) return;
+            if (!consecutive || double.IsNaN(ms) || !Active) return;
             bool hang = ms >= client.HangThreshold;
             if (hang && DebuggerAttached()) return;
             if (client.Measures(PerformanceKind.Frames)) client.RecordFrame(ms);
@@ -76,8 +147,17 @@ namespace Duckpanel.Unity
         internal void OnApplicationPause(bool paused)
         {
             this.paused = paused;
+            warmFrame = null;
             if (paused) client?.SaveAndFlush();
-            else last = double.NaN;
+            else
+            {
+                last = double.NaN;
+                if (Mobile && client != null && client.Measures(PerformanceKind.AppStart))
+                {
+                    warmStart = client.MonotonicNow();
+                    warmFrame = FrameCount();
+                }
+            }
         }
 
         internal void OnApplicationFocus(bool focused)

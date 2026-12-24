@@ -11,6 +11,14 @@ namespace Duckpanel.Unity
 
         private static DuckpanelBehaviour behaviour;
 
+#if !UNITY_WEBGL || UNITY_EDITOR
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
+        private static void BeforeSceneLoad()
+        {
+            if (!behaviour) DuckpanelBehaviour.CreateEarlyHost();
+        }
+#endif
+
         public static DuckpanelClient Init(string key, DuckpanelOptions options)
         {
 #if UNITY_WEBGL && !UNITY_EDITOR
@@ -21,10 +29,11 @@ namespace Duckpanel.Unity
             }
             return null;
 #else
-            options = PlatformInfo.Read().Configure(options ?? new DuckpanelOptions());
+            var platform = PlatformInfo.Read();
+            options = platform.Configure(options ?? new DuckpanelOptions());
             options.StorageDirectory = Path.Combine(Application.persistentDataPath, "duckpanel");
             var client = DuckpanelClient.Init(key, options);
-            if (client != null && !behaviour) behaviour = DuckpanelBehaviour.Attach(client);
+            if (client != null && !behaviour) behaviour = DuckpanelBehaviour.Attach(client, platform.Mobile);
             return client;
 #endif
         }
