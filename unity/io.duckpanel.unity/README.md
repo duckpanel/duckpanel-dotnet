@@ -259,6 +259,7 @@ about 370 MB per build.
 `DUCKPANEL_URL` defaults to `https://ingest.duckpanel.io`.
 Without a token, the build skips uploads. Set `DUCKPANEL_UPLOAD_SYMBOLS=false`
 to skip them even with a token. Upload failures warn and the build continues.
+Uploads have been tested only over HTTP to a local server, not yet over HTTPS.
 
 ### iOS
 
@@ -269,12 +270,14 @@ named **Upload dSYMs to duckpanel** to the `Unity-iPhone` target. It copies
 `Duckpanel/upload-symbols.sh` into the Xcode project. The phase runs that script with
 `DUCKPANEL_URL` (or the default), quoted in the phase. Otherwise the build adds nothing.
 
-- The token is never written into the Xcode project, a file or the build log.
+- The token is never written into the Xcode project or the build log.
   The phase reads `DUCKPANEL_UPLOAD_TOKEN` from Xcode's environment when Xcode builds,
-  so start Xcode or `xcodebuild` from an environment that has it.
+  so start Xcode or `xcodebuild` from an environment that has it. curl reads it from a
+  private temporary file that the script deletes when it exits.
 - `DUCKPANEL_UPLOAD_SYMBOLS=false` turns the upload off both when Unity builds and when Xcode builds.
 - Without a token in Xcode's environment, the phase logs one line and uploads nothing.
 - The phase only sends dSYMs to its URL and never fails the build.
+- Uploads have been tested only over HTTP to a local server, not yet over HTTPS.
 - Debug configurations usually create no dSYMs. Upload from Release builds.
 - Building again into the same Xcode project keeps the existing phase and its URL.
   To change the URL, remove the phase and build again.
