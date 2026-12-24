@@ -1,5 +1,6 @@
 {
   "dependencies": {
+    "com.unity.modules.androidjni": "1.0.0",
     "io.duckpanel.unity": "file:../../io.duckpanel.unity",
     "com.unity.test-framework": "1.9.0",
     "com.unity.ugui": "2.7.0",

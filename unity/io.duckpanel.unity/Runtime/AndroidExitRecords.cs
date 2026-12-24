@@ -1,5 +1,5 @@
 using System;
-#if UNITY_ANDROID && !UNITY_EDITOR
+#if UNITY_ANDROID && !UNITY_EDITOR && DUCKPANEL_ANDROIDJNI
 using UnityEngine;
 #endif
 
@@ -21,7 +21,7 @@ namespace Duckpanel.Unity
             }
         }
 
-#if UNITY_ANDROID && !UNITY_EDITOR
+#if UNITY_ANDROID && !UNITY_EDITOR && DUCKPANEL_ANDROIDJNI
         internal static ExitRecord Lookup(int previousPid, long start)
         {
             try

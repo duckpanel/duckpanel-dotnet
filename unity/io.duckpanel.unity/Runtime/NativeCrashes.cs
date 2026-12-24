@@ -18,6 +18,7 @@ namespace Duckpanel.Unity
 
         internal interface IAndroidPlugin : IPlugin
         {
+            bool HasJni { get; }
             int Pid { get; }
             long Inode(string file);
             ExitRecord Lookup(int pid, long start);
@@ -35,6 +36,9 @@ namespace Duckpanel.Unity
         private sealed class Plugin : IAndroidPlugin
         {
             [DllImport(Library)] private static extern long dp_inode(string path);
+            public long Inode(string file) => dp_inode(file);
+#if DUCKPANEL_ANDROIDJNI
+            public bool HasJni => true;
             public int Pid
             {
                 get
@@ -43,8 +47,12 @@ namespace Duckpanel.Unity
                     return process.CallStatic<int>("myPid");
                 }
             }
-            public long Inode(string file) => dp_inode(file);
             public ExitRecord Lookup(int pid, long start) => AndroidExitRecords.Lookup(pid, start);
+#else
+            public bool HasJni => false;
+            public int Pid => 0;
+            public ExitRecord Lookup(int pid, long start) => null;
+#endif
 #else
         private sealed class Plugin : IPlugin
         {
@@ -81,7 +89,7 @@ namespace Duckpanel.Unity
         private string path;
         private Action<string> logger;
         private bool installed, mainSet, optedOutThisRun;
-        private int failed;
+        private int failed, warnedMissingJni;
         private volatile HangWatchdog watchdog;
         internal HangWatchdog Watchdog => watchdog;
 
@@ -98,7 +106,16 @@ namespace Duckpanel.Unity
                     logger = options.Logger;
                     try
                     {
-                        options.ProcessId = android.Pid;
+                        if (android.HasJni)
+                        {
+                            options.ProcessId = android.Pid;
+                            options.ExitRecord = android.Lookup;
+                        }
+                        else if (System.Threading.Interlocked.Exchange(ref warnedMissingJni, 1) == 0)
+                        {
+                            try { logger?.Invoke("duckpanel: Android exit records require Android JNI (com.unity.modules.androidjni)"); }
+                            catch (Exception) { }
+                        }
                         options.Inode = file =>
                         {
                             try
@@ -108,7 +125,6 @@ namespace Duckpanel.Unity
                             }
                             catch (Exception) { Unavailable(); return null; }
                         };
-                        options.ExitRecord = android.Lookup;
                     }
                     catch (Exception) { Unavailable(); }
                 }

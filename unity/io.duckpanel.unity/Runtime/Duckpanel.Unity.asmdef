@@ -2,6 +2,7 @@
   "name": "Duckpanel.Unity",
   "references": ["UnityEngine.UI", "Unity.TextMeshPro"],
   "versionDefines": [
+    { "name": "com.unity.modules.androidjni", "expression": "1.0.0", "define": "DUCKPANEL_ANDROIDJNI" },
     { "name": "com.unity.ugui", "expression": "1.0.0", "define": "DUCKPANEL_UGUI" },
     { "name": "com.unity.ugui", "expression": "2.0.0", "define": "DUCKPANEL_TMP" },
     { "name": "com.unity.textmeshpro", "expression": "1.0.0", "define": "DUCKPANEL_TMP" },

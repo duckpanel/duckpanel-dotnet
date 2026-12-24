@@ -283,9 +283,52 @@ namespace Duckpanel.Unity.Tests
 
         private sealed class AndroidFake : Fake, NativeCrashes.IAndroidPlugin
         {
-            public int Pid => 123;
+            public bool HasJni { get; set; } = true;
+            public Func<int> ReadPid = () => 123;
+            public int Pid => ReadPid();
             public long Inode(string path) => path == "ok" ? 42 : throw new EntryPointNotFoundException();
             public ExitRecord Lookup(int pid, long start) => new ExitRecord { Time = start };
+        }
+
+        [Test]
+        public void AndroidJniVersionDefine()
+        {
+            var path = AssetDatabase.GetAssetPath(AssetDatabase.LoadMainAssetAtPath(
+                "Packages/io.duckpanel.unity/Runtime/Duckpanel.Unity.asmdef"));
+            var package = UnityEditor.PackageManager.PackageInfo.FindForAssetPath(path);
+            var json = File.ReadAllText(Path.Combine(package.resolvedPath, "Runtime/Duckpanel.Unity.asmdef"));
+            StringAssert.IsMatch(@"\{[^{}]*""com\.unity\.modules\.androidjni""[^{}]*""1\.0\.0""[^{}]*""DUCKPANEL_ANDROIDJNI""", json);
+        }
+
+        [Test]
+        public void MissingJniKeepsNativeCapture()
+        {
+            fake = new AndroidFake { HasJni = false };
+            options.Logger = message => { warnings.Add(message); throw new InvalidOperationException(); };
+            Start();
+            Assert.IsNull(options.ProcessId);
+            Assert.IsNull(options.ExitRecord);
+            Assert.AreEqual(42, options.Inode("ok"));
+            Assert.IsNotNull(options.CrashContext);
+            Assert.AreEqual(1, fake.Installs);
+            client.OptOut();
+            client.OptIn();
+            client.SaveAndFlush();
+            Assert.AreEqual(2, fake.Installs);
+            Assert.AreEqual(1, warnings.Count);
+            StringAssert.Contains("com.unity.modules.androidjni", warnings[0]);
+        }
+
+        [Test]
+        public void FailedPidWarnsOnce()
+        {
+            fake = new AndroidFake { ReadPid = () => throw new InvalidOperationException() };
+            Start();
+            Assert.IsNotNull(client);
+            Assert.IsNull(options.ProcessId);
+            Assert.IsNull(options.ExitRecord);
+            Assert.IsNull(options.Inode);
+            CollectionAssert.AreEqual(new[] { "duckpanel: native crash capture unavailable" }, warnings);
         }
 
         [Test]
