@@ -180,6 +180,22 @@ namespace Duckpanel.Unity.Tests
         }
 
         [Test]
+        public void WorldCanvasCannotStraddleCamera()
+        {
+            MainCamera();
+            var canvas = MakeCanvas(RenderMode.WorldSpace);
+            var box = Box(canvas, 0, Color.red);
+            box.AddComponent<DuckpanelMask>();
+            box.transform.localPosition = new Vector3(-30, -20, 0);
+            canvas.transform.position = new Vector3(0, 0, 10);
+            Assert.AreEqual(1, Screenshots.MaskRects(640, 480).Count);
+            canvas.transform.position = new Vector3(0, 0, -10);
+            Assert.IsEmpty(Screenshots.MaskRects(640, 480));
+            canvas.transform.SetPositionAndRotation(Vector3.zero, Quaternion.Euler(0, 90, 0));
+            Assert.IsNull(Screenshots.MaskRects(640, 480));
+        }
+
+        [Test]
         public void ToolkitTextFieldFailsClosed()
         {
             var settings = Keep(ScriptableObject.CreateInstance<PanelSettings>());

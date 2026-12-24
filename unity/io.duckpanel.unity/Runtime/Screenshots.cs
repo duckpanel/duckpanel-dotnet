@@ -161,8 +161,14 @@ namespace Duckpanel.Unity
                     }
                     var corners = new Vector3[4];
                     rect.GetWorldCorners(corners);
+                    int behind = 0;
                     foreach (var corner in corners)
+                    {
+                        if (camera && camera.WorldToScreenPoint(corner).z <= 0) behind++;
                         Include(RectTransformUtility.WorldToScreenPoint(camera, corner));
+                    }
+                    if (behind == 4) return true;
+                    if (behind != 0) return Reject("masked UI region crosses camera plane");
                 }
                 else
 #endif
