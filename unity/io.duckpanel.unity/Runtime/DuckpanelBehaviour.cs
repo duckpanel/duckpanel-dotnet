@@ -80,7 +80,8 @@ namespace Duckpanel.Unity
         private void SendColdStart()
         {
             if (client == null || !coldMs.HasValue) return;
-            if (client.Measures(PerformanceKind.AppStart)) client.RecordAppStart(coldMs.Value, "cold");
+            // Attach can precede storage initialization. The worker checks consent and AppStart.
+            client.RecordAppStart(coldMs.Value, "cold");
             coldMs = null;
         }
 

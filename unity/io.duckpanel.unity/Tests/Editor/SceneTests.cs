@@ -4,7 +4,6 @@ using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using NUnit.Framework;
-using UnityEditor.SceneManagement;
 using UnityEngine.SceneManagement;
 
 namespace Duckpanel.Unity.Tests
@@ -32,6 +31,8 @@ namespace Duckpanel.Unity.Tests
                 Performance = new PerformanceOptions { AppStart = enabled, ScreenLoad = enabled },
                 FlushInterval = TimeSpan.FromMinutes(10)
             });
+            // Scene changes require the worker's sampling decision. Keep early attach unsynchronized.
+            if (!early) client.SaveAndFlush();
             if (early)
             {
                 behaviour = DuckpanelBehaviour.CreateEarlyHost();
@@ -54,7 +55,7 @@ namespace Duckpanel.Unity.Tests
         {
             server.Stop();
             client.DisposeAsync().AsTask().GetAwaiter().GetResult();
-            UnityEngine.Object.DestroyImmediate(behaviour.gameObject);
+            if (behaviour) UnityEngine.Object.DestroyImmediate(behaviour.gameObject);
             Directory.Delete(directory, true);
         }
 
@@ -67,25 +68,23 @@ namespace Duckpanel.Unity.Tests
         [Test]
         public void ErrorsFollowActiveSceneAndIncludeScreenCrumb()
         {
-            var previous = SceneManager.GetActiveScene();
-            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+            var scene = SceneManager.GetActiveScene();
+            var previousName = scene.name;
             try
             {
                 scene.name = "Lobby";
-                SceneManager.SetActiveScene(scene);
                 Start();
-                client.CaptureError(new Exception("first"));
+                behaviour.LogHandler("Exception: first", "Game.Start ()", UnityEngine.LogType.Exception);
                 StringAssert.Contains("\"$screen_name\":\"Lobby\"", Flush());
                 behaviour.SceneChanged("Arena", 10);
-                client.CaptureError(new InvalidOperationException("second"));
+                behaviour.LogHandler("InvalidOperationException: second", "Game.Play ()", UnityEngine.LogType.Exception);
                 var saved = Flush();
                 StringAssert.Contains("\"$screen_name\":\"Arena\"", saved);
                 StringAssert.Contains("\"kind\":\"screen\",\"message\":\"Arena\"", saved);
             }
             finally
             {
-                SceneManager.SetActiveScene(previous);
-                EditorSceneManager.CloseScene(scene, true);
+                scene.name = previousName;
             }
         }
 
