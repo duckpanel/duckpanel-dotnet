@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Changed** — Enum property values used to be sent as `{}`. The SDK now sends
+  the name as a string, or the number as text for an unnamed value.
+
 - **Fixed** — Unity dropped events when managed code stripping was Low, Medium or High.
   In Unity 6, the default levels (Minimal for IL2CPP and Disabled for Mono)
   were unaffected. Earlier Unity versions may default to Low. Check Player

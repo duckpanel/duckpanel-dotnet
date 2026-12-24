@@ -161,7 +161,10 @@ def check(case):
         print("PASS deliver_check n=1")
         anon = [e["props"].get("a") for e in batch if e["event"] == "deliver_anon"]
         assert 2 in anon, f"deliver_anon a values: {anon}"
-        print("PASS deliver deliver_anon a=2", detail)
+        print("PASS deliver_anon a=2")
+        levels = [e["props"].get("difficulty") for e in batch if e["event"] == "deliver_enum"]
+        assert "Hard" in levels, f"deliver_enum difficulty values: {levels}"
+        print("PASS deliver deliver_enum difficulty=Hard", detail)
         return
     assert "ready" in names, detail + " no ready event"
     if case in ("churn", "caught", "uncaught"):

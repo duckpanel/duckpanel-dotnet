@@ -32,6 +32,9 @@ a send attempt while the app is running.
 For Unity, follow the [Unity guide](https://github.com/duckpanel/duckpanel-dotnet/blob/main/unity/io.duckpanel.unity/README.md)
 to install from OpenUPM or from the release tarball.
 
+The SDK reads public properties and ignores fields, so an object with only
+public fields sends `{}`. Enum values are sent as their names.
+
 ## Code stripping
 
 The Unity package keeps the Duckpanel assembly and all anonymous types in

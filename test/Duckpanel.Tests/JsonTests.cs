@@ -6,6 +6,27 @@ namespace Duckpanel.Tests;
 
 public class JsonTests
 {
+    private enum Difficulty { Easy, Hard }
+
+    [Flags]
+    private enum Options { A = 1, B = 2 }
+
+    [Theory]
+    [InlineData(Difficulty.Hard, "Hard")]
+    [InlineData(Options.A | Options.B, "A, B")]
+    [InlineData((Difficulty)42, "42")]
+    public void WritesEnumAsString(object value, string expected)
+    {
+        Assert.Equal(JsonSerializer.Serialize(expected), Json.Write(value));
+    }
+
+    [Fact]
+    public void WritesNestedEnumProperty()
+    {
+        var properties = new { settings = new Dictionary<string, object> { ["difficulty"] = Difficulty.Hard } };
+        Assert.Equal("""{"settings":{"difficulty":"Hard"}}""", Json.Write(properties));
+    }
+
     [Theory]
     [InlineData("\"\\u")]
     [InlineData("\"\\u1")]

@@ -13,6 +13,8 @@ using UnityEditor.SceneManagement;
 
 public sealed class PlayerTest : MonoBehaviour
 {
+    private enum Difficulty { Easy, Hard }
+
 #if UNITY_EDITOR
     public static void Build()
     {
@@ -94,6 +96,7 @@ public sealed class PlayerTest : MonoBehaviour
         {
             client.Track("deliver_check", new Dictionary<string, object> { ["n"] = 1 });
             client.Track("deliver_anon", new { a = 2 });
+            client.Track("deliver_enum", new { difficulty = Difficulty.Hard });
         }
         else
             client.Track("ready");

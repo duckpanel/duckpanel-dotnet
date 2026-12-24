@@ -39,6 +39,9 @@ public sealed class AnalyticsBootstrap : MonoBehaviour
 **WebGL** players warn once on initialization and return `null` without
 starting capture. A WebGL transport is planned for later.
 
+The SDK reads public properties and ignores fields, so an object with only
+public fields sends `{}`. Enum values are sent as their names.
+
 ## Code stripping
 
 The Unity package keeps the Duckpanel assembly and all anonymous types in

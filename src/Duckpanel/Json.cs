@@ -76,7 +76,7 @@ internal static class Json
             case double or float: throw new ArgumentException("Non-finite number");
             case byte or sbyte or short or ushort or int or uint or long or ulong or decimal:
                 output.Append(Convert.ToString(value, Invariant)); return;
-            case Guid or char: Quote(output, value.ToString()!); return;
+            case Guid or char or Enum: Quote(output, value.ToString()!); return;
             case DateTime or DateTimeOffset: Quote(output, ((IFormattable)value).ToString("O", Invariant)); return;
         }
 
