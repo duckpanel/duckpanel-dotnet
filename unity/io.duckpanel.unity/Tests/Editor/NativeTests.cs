@@ -13,7 +13,7 @@ namespace Duckpanel.Unity.Tests
 {
     public class NativeTests
     {
-        private sealed class Fake : NativeCrashes.IPlugin
+        private class Fake : NativeCrashes.IPlugin
         {
             internal Func<string, int> Load = _ => 1;
             internal int Installs, Stops, Main, Contexts, Samples;
@@ -258,6 +258,81 @@ namespace Duckpanel.Unity.Tests
             foreach (var target in new[] { BuildTarget.StandaloneOSX, BuildTarget.Android, BuildTarget.WebGL,
                 BuildTarget.StandaloneLinux64, BuildTarget.StandaloneWindows, BuildTarget.StandaloneWindows64 })
                 Assert.IsFalse(importer.GetCompatibleWithPlatform(target), target.ToString());
+        }
+
+        [Test]
+        public void AndroidPlayerOnly()
+        {
+            var importer = (PluginImporter)AssetImporter.GetAtPath(
+                "Packages/io.duckpanel.unity/Plugins/Android/duckpanel_native.c");
+            Assert.IsNotNull(importer);
+            Assert.IsFalse(importer.GetCompatibleWithEditor());
+            Assert.IsFalse(importer.GetCompatibleWithAnyPlatform());
+            Assert.IsTrue(importer.GetCompatibleWithPlatform(BuildTarget.Android));
+            foreach (var target in new[] { BuildTarget.StandaloneOSX, BuildTarget.iOS, BuildTarget.WebGL,
+                BuildTarget.StandaloneLinux64, BuildTarget.StandaloneWindows, BuildTarget.StandaloneWindows64 })
+                Assert.IsFalse(importer.GetCompatibleWithPlatform(target), target.ToString());
+        }
+
+        [Test]
+        public void AndroidPlayerBinding()
+        {
+            Assert.AreEqual("__Internal", NativeCrashes.Binding(false, false, false, true));
+            Assert.IsNull(NativeCrashes.Binding(true, false, false, true));
+        }
+
+        private sealed class AndroidFake : Fake, NativeCrashes.IAndroidPlugin
+        {
+            public int Pid => 123;
+            public long Inode(string path) => path == "ok" ? 42 : throw new EntryPointNotFoundException();
+            public ExitRecord Lookup(int pid, long start) => new ExitRecord { Time = start };
+        }
+
+        [Test]
+        public void AndroidHooksWithoutSampling()
+        {
+            fake = new AndroidFake();
+            Start();
+            Assert.AreEqual(123, options.ProcessId);
+            Assert.AreEqual(42, options.Inode("ok"));
+            Assert.AreEqual(99, options.ExitRecord(1, 99).Time);
+            Assert.IsNotNull(options.CrashContext);
+            Assert.IsNull(options.NativeSampler);
+            client.OptOut();
+            client.OptIn();
+            client.SaveAndFlush();
+            Assert.IsNull(native.Watchdog);
+            Assert.IsNull(options.Inode("missing"));
+            Assert.IsNull(options.Inode("missing"));
+            CollectionAssert.AreEqual(new[] { "duckpanel: native crash capture unavailable" }, warnings);
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void NoAndroidHooks(bool player)
+        {
+            if (!player) fake = new AndroidFake();
+            Start(player);
+            Assert.IsNull(options.ProcessId);
+            Assert.IsNull(options.Inode);
+            Assert.IsNull(options.ExitRecord);
+        }
+
+        [Test]
+        public void TraceStopsAfterOverflowByte()
+        {
+            int total = 0;
+            AndroidExitRecords.CopyTrace(count =>
+            {
+                Assert.Greater(count, 0);
+                total += count;
+                Assert.LessOrEqual(total, 8388609);
+                return count;
+            });
+            Assert.AreEqual(8388609, total);
+            int calls = 0;
+            AndroidExitRecords.CopyTrace(count => ++calls == 1 ? 3 : -1);
+            Assert.AreEqual(2, calls);
         }
 
         [TestCase(false, true, false, "__Internal")]

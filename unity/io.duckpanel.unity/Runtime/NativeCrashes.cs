@@ -16,18 +16,41 @@ namespace Duckpanel.Unity
             string Sample();
         }
 
+        internal interface IAndroidPlugin : IPlugin
+        {
+            int Pid { get; }
+            long Inode(string file);
+            ExitRecord Lookup(int pid, long start);
+        }
+
         internal const string MacLibrary = "duckpanel";
-        internal const string IosLibrary = "__Internal";
+        internal const string InternalLibrary = "__Internal";
 
-        internal static string Binding(bool editor, bool ios, bool osx) =>
-            editor ? null : ios ? IosLibrary : osx ? MacLibrary : null;
+        internal static string Binding(bool editor, bool ios, bool osx, bool android = false) =>
+            editor ? null : ios || android ? InternalLibrary : osx ? MacLibrary : null;
 
-#if (UNITY_STANDALONE_OSX || UNITY_IOS) && !UNITY_EDITOR
+#if (UNITY_STANDALONE_OSX || UNITY_IOS || UNITY_ANDROID) && !UNITY_EDITOR
         internal const bool Player = true;
+#if UNITY_ANDROID
+        private sealed class Plugin : IAndroidPlugin
+        {
+            [DllImport(Library)] private static extern long dp_inode(string path);
+            public int Pid
+            {
+                get
+                {
+                    using var process = new UnityEngine.AndroidJavaClass("android.os.Process");
+                    return process.CallStatic<int>("myPid");
+                }
+            }
+            public long Inode(string file) => dp_inode(file);
+            public ExitRecord Lookup(int pid, long start) => AndroidExitRecords.Lookup(pid, start);
+#else
         private sealed class Plugin : IPlugin
         {
-#if UNITY_IOS
-            private const string Library = IosLibrary;
+#endif
+#if UNITY_IOS || UNITY_ANDROID
+            private const string Library = InternalLibrary;
 #else
             private const string Library = MacLibrary;
 #endif
@@ -70,6 +93,25 @@ namespace Duckpanel.Unity
             DuckpanelClient client = null;
             try
             {
+                if (plugin is IAndroidPlugin android)
+                {
+                    logger = options.Logger;
+                    try
+                    {
+                        options.ProcessId = android.Pid;
+                        options.Inode = file =>
+                        {
+                            try
+                            {
+                                long inode = android.Inode(file);
+                                return inode < 0 ? (long?)null : inode;
+                            }
+                            catch (Exception) { Unavailable(); return null; }
+                        };
+                        options.ExitRecord = android.Lookup;
+                    }
+                    catch (Exception) { Unavailable(); }
+                }
                 if (plugin != null && options.CaptureErrors)
                 {
                     logger = options.Logger;
@@ -77,7 +119,7 @@ namespace Duckpanel.Unity
                     if (!options.OptOutByDefault && Install(true))
                     {
                         options.CrashContext = Context;
-                        options.NativeSampler = Sample;
+                        options.NativeSampler = Sampler;
                     }
                     options.NativeConsent = Consent;
                     options.NativeClose = Close;
@@ -133,7 +175,7 @@ namespace Duckpanel.Unity
                 return;
             }
             if (failed != 0 || (!installed && !Install(rotate: !optedOutThisRun))) return;
-            client.SetNativeCapture(Context, Sample);
+            client.SetNativeCapture(Context, Sampler);
             if (client.CanSample) watchdog = client.StartHangWatchdog();
         }
 
@@ -142,6 +184,8 @@ namespace Duckpanel.Unity
             try { plugin.Context(data); }
             catch (Exception) { Unavailable(); }
         }
+
+        private Func<string> Sampler => plugin is IAndroidPlugin ? null : (Func<string>)Sample;
 
         private string Sample()
         {

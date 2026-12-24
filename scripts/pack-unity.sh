@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 package=unity/io.duckpanel.unity
 mkdir -p dist "$package/Plugins/iOS"
 cp native/duckpanel_native.c "$package/Plugins/iOS/"
+cp native/duckpanel_native.c "$package/Plugins/Android/"
 ./scripts/build-native.sh
 if [ ! -f "$package/Plugins/macOS/libduckpanel.dylib" ]; then
     echo "libduckpanel.dylib missing; pack on macOS with clang" >&2
