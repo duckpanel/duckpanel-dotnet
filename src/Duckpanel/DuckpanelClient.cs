@@ -81,6 +81,7 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
 {
     private static readonly object DefaultLock = new();
     private static DuckpanelClient? current;
+    private static int warnedMissingGetters;
 
     public static DuckpanelClient? GetDefault(Action<string>? logger = null)
     {
@@ -200,8 +201,6 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
         if (value < min || value > max) Warn($"duckpanel: {name} clamped to {min}..{max}");
         return (int)Math.Clamp(value, min, max);
     }
-
-    private static int warnedMissingGetters;
 
     private void Warn(string message)
     {

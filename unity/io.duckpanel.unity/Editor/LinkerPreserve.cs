@@ -28,7 +28,11 @@ namespace Duckpanel.Unity.Editor
 #else
             const bool stripAnonymousTypes = false;
 #endif
+#if UNITY_6000_0_OR_NEWER
+            Generate(null, stripAnonymousTypes, report).Save(path);
+#else
             Generate(data?.inputDirectory, stripAnonymousTypes, report).Save(path);
+#endif
             return path;
         }
 
@@ -55,9 +59,9 @@ namespace Duckpanel.Unity.Editor
 
             foreach (var name in files.Select(Path.GetFileNameWithoutExtension).Distinct())
             {
-                if (name == "Duckpanel" || name == "mscorlib" || name == "netstandard" ||
-                    name.StartsWith("Unity", StringComparison.Ordinal) ||
-                    name.StartsWith("System", StringComparison.Ordinal)) continue;
+                var root = name.Split('.')[0];
+                if (root == "System" || root == "Unity" || root == "UnityEngine" || root == "UnityEditor" ||
+                    root == "mscorlib" || root == "netstandard" || root == "Duckpanel") continue;
 
                 linker.Add(new XElement("assembly", new XAttribute("fullname", name),
                     new XElement("type", new XAttribute("fullname", "<>f__AnonymousType*"),

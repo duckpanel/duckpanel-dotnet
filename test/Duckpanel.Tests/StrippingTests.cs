@@ -8,6 +8,11 @@ public sealed partial class DeliveryTests
         public override string ToString() => secret;
     }
 
+    private struct Point
+    {
+        public int X, Y;
+    }
+
     [Fact]
     public async Task WarnsOnceForMissingGetters()
     {
@@ -15,6 +20,12 @@ public sealed partial class DeliveryTests
         client.Track("empty", new { });
         Assert.Empty(warnings);
         client.Track("normal", new { level = 3 });
+        Assert.Empty(warnings);
+
+        // Exercise all negative cases before consuming the process-wide warning.
+        client.Track("enum", new { day = DayOfWeek.Monday });
+        Assert.Empty(warnings);
+        client.Track("point", new Point { X = 1, Y = 2 });
         Assert.Empty(warnings);
 
         client.Track("first", new FieldsOnly());

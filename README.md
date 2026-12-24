@@ -43,7 +43,7 @@ We recommend `Dictionary<string, object>` for event properties. At Medium
 or High stripping, protect the getters of your own named classes with
 `[Preserve]` or a `link.xml` entry.
 
-If an object has fields but no readable public properties, the SDK sends
+If an object has nonpublic fields but no readable public properties, the SDK sends
 it as `{}` and logs this warning once per process. Stripping may have
 removed the getters.
 

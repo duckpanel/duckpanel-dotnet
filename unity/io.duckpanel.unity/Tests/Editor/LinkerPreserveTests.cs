@@ -1,8 +1,8 @@
 using System;
 using System.IO;
 using System.Linq;
-using Duckpanel.Unity.Editor;
 using System.Xml.Linq;
+using Duckpanel.Unity.Editor;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.Build;
@@ -18,8 +18,9 @@ namespace Duckpanel.Unity.Tests
             var folder = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString()));
             try
             {
-                foreach (var name in new[] { "Game", "Other", "UnityEngine", "UnityEditor", "Unity", "System",
-                                             "System.Core", "mscorlib", "netstandard", "Duckpanel" })
+                foreach (var name in new[] { "Game", "Other", "UnityChan", "Systems", "UnityEngine", "UnityEditor",
+                                             "Unity", "Unity.Foo", "System", "System.Core", "mscorlib", "netstandard",
+                                             "Duckpanel", "Duckpanel.Unity", "mscorlib.Foo", "netstandard.Foo" })
                     File.WriteAllText(Path.Combine(folder.FullName, name + ".dll"), "");
 
                 var xml = LinkerPreserve.Generate(folder.FullName, stripAnonymousTypes);
@@ -27,7 +28,7 @@ namespace Duckpanel.Unity.Tests
                 Assert.That((string)sdk.Attribute("preserve"), Is.EqualTo("all"));
                 var types = xml.Descendants("type").ToArray();
                 Assert.That(types.Select(t => (string)t.Parent.Attribute("fullname")),
-                    Is.EquivalentTo(stripAnonymousTypes ? Array.Empty<string>() : new[] { "Game", "Other" }));
+                    Is.EquivalentTo(stripAnonymousTypes ? Array.Empty<string>() : new[] { "Game", "Other", "UnityChan", "Systems" }));
                 foreach (var type in types)
                 {
                     Assert.That((string)type.Attribute("fullname"), Is.EqualTo("<>f__AnonymousType*"));
