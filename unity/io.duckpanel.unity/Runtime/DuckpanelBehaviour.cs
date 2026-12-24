@@ -98,6 +98,8 @@ namespace Duckpanel.Unity
         private static readonly WaitForEndOfFrame EndOfFrame = new();
         private bool capturing;
 
+        private void OnDisable() => capturing = false;
+
         internal void Update()
         {
             Tick(client?.MonotonicNow() ?? 0, Time.frameCount);

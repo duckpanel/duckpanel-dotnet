@@ -133,9 +133,10 @@ to black out its region. Masking happens before resizing. **Setting
   the SDK cannot locate cause the entire screenshot to be skipped.
 - No screenshots in batch mode, headless or on dedicated servers. Capture
   requires Unity's Screen Capture and Image Conversion modules.
-- The package tests do not prove ScreenCapture itself, overlay canvases on
-  real pixels or Retina scaling. These were checked manually once in a
-  windowed run on one Mac. If the capture dimensions differ from
+- The package tests do not prove ScreenCapture itself or overlay canvases on
+  real pixels. Both were checked once by hand in a windowed player on one Mac.
+  Retina scaling could not be checked because that player rendered at the
+  window's point size. If the capture dimensions differ from
   `Screen.width × Screen.height`, the SDK skips the screenshot.
 - At most one attempt every two seconds. The report waits up to one second.
   JPEGs are at most 1,280 pixels on the longest side and 300 KiB. If a
