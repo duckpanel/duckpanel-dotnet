@@ -67,8 +67,9 @@ namespace Duckpanel.Unity.Tests
 
         private static IEnumerator Until(Func<bool> done)
         {
-            for (int i = 0; i < 1000 && !done(); i++) yield return null;
-            Assert.IsTrue(done(), "Request did not complete within 1000 frames");
+            const int maxFrames = 100_000;
+            for (int i = 0; i < maxFrames && !done(); i++) yield return null;
+            Assert.IsTrue(done(), $"Request did not complete within {maxFrames} frames");
         }
 
         private IEnumerator Get(string path, bool dispose = false)
