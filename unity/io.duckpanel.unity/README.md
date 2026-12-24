@@ -86,13 +86,74 @@ focus loss and quit. Outside Play Mode the object is hidden and unsaved.
 Uncaught exceptions from Unity's threaded log are reported as unhandled
 and nonfatal. Set `CaptureConsole = true` to include warnings and errors
 such as `Debug.LogError`. Set `CaptureErrors = false` to disable error
-capture, including the console hook.
+capture. The log hook stays active if you enable device logs.
 
 Use `DuckpanelOptions.BeforeSend` to edit a report before rate limiting.
 Return the dictionary to send it or `null` to discard it. The callback can
 run off the main thread, so avoid Unity APIs. Use `string`, `long`, finite
 `double`, `bool`, `null`, `IDictionary<string, object?>` or `IList<object?>`.
 Unsupported values are removed with one warning per affected report.
+
+## Screenshots
+
+Screenshots and device logs are off by default. Enable each kind you need in
+the project on the server and in the options you pass to `DuckpanelUnity.Init`.
+The SDK holds attachments in memory and uploads only those the server requests.
+Opting out or resetting clears them.
+
+```csharp
+var options = new DuckpanelOptions
+{
+    AttachScreenshot = true,
+    NoScreenshotOn = new[] { "Checkout", "Account*" },
+    BeforeAttachment = info => info.Kind != "screenshot" || info.ErrorType != "LoginException"
+};
+```
+
+The SDK captures the game at the end of a frame after an unhandled exception.
+Set `AttachOn = AttachOn.All` to include handled exceptions for both kinds.
+Fatal reports never wait for or include a screenshot. Return false from
+`BeforeAttachment` to skip that attachment. The callback runs off the main
+thread, so avoid Unity APIs.
+
+Add `DuckpanelNoScreenshot` to an active object to block screenshots while
+the component is enabled. Or list scene names in `NoScreenshotOn`. Patterns
+match the whole screen name, case sensitively, with `*` matching any number
+of characters. A nonempty list also blocks capture when the screen is unknown.
+
+Add `DuckpanelMask` to a UI object under a Canvas or an object with a Renderer
+to black out its region. Masking happens before resizing. **Setting
+`Mask = false` exposes even marked regions and text inputs.**
+
+### Limits
+
+- With masking on, only marked regions and active uGUI `InputField` and
+  TMP `TMP_InputField` controls are blacked out. Nothing else is hidden.
+- With masking on, UI Toolkit text fields in an active document or a region
+  the SDK cannot locate cause the entire screenshot to be skipped.
+- No screenshots in batch mode, headless or on dedicated servers. Capture
+  requires Unity's Screen Capture and Image Conversion modules.
+- The package tests do not prove ScreenCapture itself, overlay canvases on
+  real pixels or Retina scaling. These were checked manually once in a
+  windowed run on one Mac. If the capture dimensions differ from
+  `Screen.width × Screen.height`, the SDK skips the screenshot.
+- At most one attempt every two seconds. The report waits up to one second.
+  JPEGs are at most 1,280 pixels on the longest side and 300 KiB. If a
+  lower-quality retry still exceeds the limit, the report goes without it.
+
+## Device logs
+
+Set `AttachLogs = true` to include the game's own output from `Debug.Log*`,
+engine messages and exception stacks. Only lines printed after initialization
+while opted in with logs enabled are eligible. Scene exclusions and screenshot
+markers do not block logs.
+
+**The SDK sends log text unredacted.** The server scrubs likely secrets on
+upload. Avoid logging sensitive data. For `info.Kind == "log"`, edit or
+replace `info.Lines` in `BeforeAttachment`, or return false to skip the log.
+
+The SDK keeps the newest 500 lines, up to 2,048 UTF-8 bytes each. It drops
+the oldest lines until the text fits in 256 KiB before gzip compression.
 
 ## Performance
 

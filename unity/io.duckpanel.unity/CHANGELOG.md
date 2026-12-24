@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Unity can attach masked screenshots and recent game logs to exception reports.
+  Both are off by default.
+
 - Unity tracks the active scene and measures startup, scene loads, frames and hang durations.
 - Measure UnityWebRequest calls with `DuckpanelUnity.Send` and customize endpoint names with `NetworkName`.
 - The package declares its dependency on Unity's built-in UnityWebRequest module.

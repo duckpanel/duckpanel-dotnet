@@ -95,7 +95,23 @@ namespace Duckpanel.Unity
             if (LogHandler != null) Application.logMessageReceivedThreaded -= LogHandler;
         }
 
-        private void Update() => Tick(client?.MonotonicNow() ?? 0, Time.frameCount);
+        private static readonly WaitForEndOfFrame EndOfFrame = new();
+        private bool capturing;
+
+        internal void Update()
+        {
+            Tick(client?.MonotonicNow() ?? 0, Time.frameCount);
+            if (!capturing && Screenshots.Pending && client != null && !client.IsClosed)
+                StartCoroutine(Capture());
+        }
+
+        private System.Collections.IEnumerator Capture()
+        {
+            capturing = true;
+            yield return EndOfFrame;
+            capturing = false;
+            Screenshots.Capture(client);
+        }
 
         internal void Tick(double now, int frame)
         {

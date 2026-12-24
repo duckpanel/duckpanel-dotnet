@@ -63,6 +63,7 @@ namespace Duckpanel.Unity
 #else
             var platform = PlatformInfo.Read();
             options = platform.Configure(options ?? new DuckpanelOptions());
+            Screenshots.Configure(options);
             options.StorageDirectory = Path.Combine(Application.persistentDataPath, "duckpanel");
             var client = DuckpanelClient.Init(key, options);
             if (client != null && !behaviour) behaviour = DuckpanelBehaviour.Attach(client, platform.Mobile);

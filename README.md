@@ -115,6 +115,10 @@ Use `DuckpanelOptions.Performance` to switch off `AppStart`, `ScreenLoad`, `Hang
 frames and network calls using a random value saved per installation. The headless core has no
 automatic collectors. These settings leave custom timings unchanged.
 
+Unity can also attach [screenshots](unity/io.duckpanel.unity/README.md#screenshots)
+and [device logs](unity/io.duckpanel.unity/README.md#device-logs) to exception reports.
+Both are off by default.
+
 In Unity, the active scene sets the screen. The SDK measures startup, scene loads, frames
 and hangs. Use `DuckpanelUnity.Send(request)` for network measurements. See the
 [Unity performance guide](unity/io.duckpanel.unity/README.md#performance) for

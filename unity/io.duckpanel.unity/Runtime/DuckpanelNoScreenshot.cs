@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+using System.Threading;
 using UnityEngine;
 
 namespace Duckpanel.Unity
@@ -7,9 +7,9 @@ namespace Duckpanel.Unity
     [ExecuteAlways]
     public sealed class DuckpanelNoScreenshot : MonoBehaviour
     {
-        private static readonly List<DuckpanelNoScreenshot> Active = new();
-        internal static bool Shown => Active.Count != 0;
-        private void OnEnable() => Active.Add(this);
-        private void OnDisable() => Active.Remove(this);
+        private static int active;
+        internal static bool Shown => Volatile.Read(ref active) != 0;
+        private void OnEnable() => Interlocked.Increment(ref active);
+        private void OnDisable() => Interlocked.Decrement(ref active);
     }
 }

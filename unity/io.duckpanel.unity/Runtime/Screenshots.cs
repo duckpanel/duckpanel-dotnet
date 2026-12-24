@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 #if DUCKPANEL_UGUI
@@ -9,10 +10,89 @@ using UnityEngine.UI;
 using UnityEngine.UIElements;
 #endif
 
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Duckpanel.Unity.PlayTests")]
+
 namespace Duckpanel.Unity
 {
     internal static class Screenshots
     {
+        private static ScreenshotRequest pending;
+        internal static bool Pending => Volatile.Read(ref pending) != null;
+        internal static ScreenshotRequest Take() => Interlocked.Exchange(ref pending, null);
+
+#if DUCKPANEL_SCREENCAPTURE && !UNITY_SERVER
+        internal static Func<bool> CanCapture = () => !Application.isBatchMode &&
+            SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Null;
+        internal static Func<Texture2D> Grab = () => ScreenCapture.CaptureScreenshotAsTexture();
+#endif
+        internal static Func<Vector2Int> ScreenSize = () => new Vector2Int(Screen.width, Screen.height);
+
+        internal static void Configure(DuckpanelOptions options)
+        {
+            options.NoCaptureShown = () => DuckpanelNoScreenshot.Shown;
+#if DUCKPANEL_SCREENCAPTURE && !UNITY_SERVER
+            if (CanCapture()) options.ScreenshotSource = request =>
+            {
+                if (Interlocked.CompareExchange(ref pending, request, null) != null)
+                    request.Complete(null);
+            };
+#endif
+        }
+
+        internal static void Capture(DuckpanelClient client)
+        {
+#if DUCKPANEL_SCREENCAPTURE && !UNITY_SERVER
+            var request = Take();
+            if (request == null) return;
+            try
+            {
+                if (client.IsClosed || client.HasOptedOut() || DuckpanelNoScreenshot.Shown)
+                {
+                    request.Complete(null);
+                    return;
+                }
+                var size = ScreenSize();
+                var rects = request.Mask ? MaskRects(size.x, size.y) : new List<RectInt>();
+                if (rects == null)
+                {
+                    request.Complete(null);
+                    return;
+                }
+                var texture = Grab();
+                Color32[] pixels;
+                try
+                {
+                    if (!texture || texture.width != size.x || texture.height != size.y)
+                    {
+                        request.Complete(null);
+                        return;
+                    }
+                    pixels = texture.format == TextureFormat.RGBA32
+                        ? texture.GetPixelData<Color32>(0).ToArray() : texture.GetPixels32();
+                }
+                finally
+                {
+                    if (texture) UnityEngine.Object.Destroy(texture);
+                }
+                var main = SynchronizationContext.Current;
+                ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    try { request.Complete(Process(pixels, size.x, size.y, rects), "image/jpeg"); }
+                    catch (Exception)
+                    {
+                        request.Complete(null);
+                        main?.Post(state => Reject("encoding failed"), null);
+                    }
+                });
+            }
+            catch (Exception)
+            {
+                request.Complete(null);
+                Reject("capture failed");
+            }
+#endif
+        }
+
         private static readonly HashSet<string> Warned = new();
 
         private static bool Reject(string reason)

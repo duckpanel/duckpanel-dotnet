@@ -1,5 +1,7 @@
 using System.Collections.Generic;
 using NUnit.Framework;
+using UnityEngine.TestTools.Constraints;
+using Is = UnityEngine.TestTools.Constraints.Is;
 using TMPro;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -18,6 +20,52 @@ namespace Duckpanel.Unity.Tests
         {
             objects.Push(obj);
             return obj;
+        }
+
+        [Test]
+        public void BatchModeHasNoSource()
+        {
+            Assume.That(Application.isBatchMode);
+            var warnings = new List<string>();
+            var options = new DuckpanelOptions
+            {
+                StorageDirectory = System.IO.Path.Combine(Application.temporaryCachePath, System.Guid.NewGuid().ToString()),
+                AttachScreenshot = true, Logger = warnings.Add, Endpoint = "http://127.0.0.1:1"
+            };
+            Screenshots.Configure(options);
+            Assert.IsNull(options.ScreenshotSource);
+            var client = new DuckpanelClient(System.Guid.NewGuid().ToString(), options);
+            client.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            if (System.IO.Directory.Exists(options.StorageDirectory))
+                System.IO.Directory.Delete(options.StorageDirectory, true);
+            Assert.AreEqual(1, warnings.FindAll(w => w == "duckpanel: screenshots are not available here").Count);
+        }
+
+        [Test]
+        public void OnlyOneRequestCanWaitAndIdleUpdateDoesNotAllocate()
+        {
+            var original = Screenshots.CanCapture;
+            try
+            {
+                Screenshots.CanCapture = () => true;
+                var options = new DuckpanelOptions { AttachScreenshot = true };
+                Screenshots.Configure(options);
+                Assert.IsNotNull(options.ScreenshotSource);
+                var host = Keep(new GameObject()).AddComponent<DuckpanelBehaviour>();
+                host.Update();
+                Assert.That(() => { for (int i = 0; i < 100; i++) host.Update(); }, Is.Not.AllocatingGCMemory());
+                var first = new ScreenshotRequest(true, (_, _, _) => Assert.Fail());
+                options.ScreenshotSource(first);
+                bool rejected = false;
+                options.ScreenshotSource(new ScreenshotRequest(true, (_, bytes, _) => rejected = bytes == null));
+                Assert.IsTrue(rejected);
+                Assert.AreSame(first, Screenshots.Take());
+            }
+            finally
+            {
+                Screenshots.Take();
+                Screenshots.CanCapture = original;
+            }
         }
 
         [SetUp]
@@ -167,7 +215,7 @@ namespace Duckpanel.Unity.Tests
             Assert.IsTrue(decoded.LoadImage(jpeg));
             Assert.AreEqual(1280, decoded.width);
             Assert.AreEqual(800, decoded.height);
-            Assert.That(decoded.GetPixel(0, 0).r, Is.EqualTo(0.5f).Within(0.08f));
+            Assert.That(decoded.GetPixel(0, 0).r, NUnit.Framework.Is.EqualTo(0.5f).Within(0.08f));
         }
 
         private static bool Near(Color32 a, Color32 b) =>
