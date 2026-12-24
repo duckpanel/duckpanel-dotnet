@@ -139,14 +139,24 @@ namespace Duckpanel.Unity.PlayTests
             var grab = Screenshots.Grab;
             var size = Screenshots.ScreenSize;
             int calls = 0;
-            IEnumerator Report(string name, bool screenshot = false)
+            IEnumerator Report(string name, bool capture, bool screenshot = false)
             {
                 now += 2100;
                 ((DuckpanelBehaviour)host).LogHandler(name + ": test", "", LogType.Exception);
                 Fields ReportProps() => events.Where(e => (string)e["event"] == "$error")
                     .Select(Props).SingleOrDefault(p => (string)p["$error_type"] == name);
                 float deadline = Time.realtimeSinceStartup + 3;
-                yield return new WaitUntil(() => ReportProps() != null || Time.realtimeSinceStartup > deadline);
+                if (capture)
+                {
+                    // The batch-mode editor never reaches end of frame. The windowed player
+                    // check covers the coroutine, so drive its capture step directly here.
+                    yield return new WaitUntil(() => Screenshots.Pending || Time.realtimeSinceStartup > deadline);
+                    Assert.IsTrue(Screenshots.Pending, name);
+                    Screenshots.Capture(client);
+                }
+                yield return new WaitUntil(() => Screenshots.Pending || ReportProps() != null ||
+                    Time.realtimeSinceStartup > deadline);
+                Assert.IsFalse(Screenshots.Pending, name);
                 var props = ReportProps();
                 Assert.IsNotNull(props, name);
                 Assert.AreEqual(screenshot, props.ContainsKey("$attachments"), name);
@@ -156,14 +166,14 @@ namespace Duckpanel.Unity.PlayTests
             try
             {
                 Screenshots.Grab = () => { calls++; return grab(); };
-                yield return Report("ExcludedScene");
+                yield return Report("ExcludedScene", capture: false);
                 SceneManager.SetActiveScene(previous);
                 client.Screen("Game");
                 var marker = host.gameObject.AddComponent<DuckpanelNoScreenshot>();
-                yield return Report("Blocked");
+                yield return Report("Blocked", capture: false);
                 marker.enabled = false;
                 Assert.AreEqual(0, calls);
-                yield return Report("Headless");
+                yield return Report("Headless", capture: true);
                 Assert.AreEqual(1, calls);
                 Screenshots.Grab = () =>
                 {
@@ -174,10 +184,10 @@ namespace Duckpanel.Unity.PlayTests
                     return texture;
                 };
                 Screenshots.ScreenSize = () => new Vector2Int(65, 48);
-                yield return Report("WrongSize");
+                yield return Report("WrongSize", capture: true);
                 Assert.AreEqual(2, calls);
                 Screenshots.ScreenSize = () => new Vector2Int(64, 48);
-                yield return Report("Captured", true);
+                yield return Report("Captured", capture: true, screenshot: true);
                 yield return new WaitUntil(() => !uploads.IsEmpty);
                 var upload = uploads.Single();
                 Assert.AreEqual("image/jpeg", upload.Type);
