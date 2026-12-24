@@ -5,6 +5,7 @@ using System.Xml.Linq;
 using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
 using UnityEditor.UnityLinker;
+using UnityEngine;
 
 namespace Duckpanel.Unity.Editor
 {
@@ -12,10 +13,15 @@ namespace Duckpanel.Unity.Editor
     {
         public int callbackOrder => 0;
 
+        // Older versions of IUnityLinkerProcessor require both callbacks.
+        public void OnBeforeRun(BuildReport report, UnityLinkerBuildPipelineData data) { }
+        public void OnAfterRun(BuildReport report, UnityLinkerBuildPipelineData data) { }
+
         public string GenerateAdditionalLinkXmlFile(BuildReport report, UnityLinkerBuildPipelineData data)
         {
             // The JSON writer reads anonymous payload properties through reflection.
-            var directory = Directory.CreateDirectory("Library/Duckpanel");
+            var project = Path.GetDirectoryName(Application.dataPath);
+            var directory = Directory.CreateDirectory(Path.Combine(project, "Library", "Duckpanel"));
             var path = Path.Combine(directory.FullName, "link.xml");
 #if DUCKPANEL_STRIP_ANONYMOUS_TYPES
             const bool stripAnonymousTypes = true;

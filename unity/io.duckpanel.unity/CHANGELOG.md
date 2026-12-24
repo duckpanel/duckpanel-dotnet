@@ -3,7 +3,9 @@
 ## Unreleased
 
 - **Fixed** — Unity dropped events when managed code stripping was Low, Medium or High.
-  The defaults (Minimal for IL2CPP and Disabled for Mono) were unaffected.
+  In Unity 6, the default levels (Minimal for IL2CPP and Disabled for Mono)
+  were unaffected. Earlier Unity versions may default to Low. Check Player
+  Settings → Managed Stripping Level or use the workaround below.
   The package now keeps the Duckpanel assembly and the game's anonymous types.
   This also prevents anonymous event properties from disappearing at Medium or High.
   Set `DUCKPANEL_STRIP_ANONYMOUS_TYPES` to let Unity strip anonymous types.
