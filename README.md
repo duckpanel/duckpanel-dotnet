@@ -216,3 +216,5 @@ Run `./scripts/unity-player-test.sh` to test crash and hang capture in a macOS M
 Run `./scripts/check.sh` with
 .NET 11, Node.js 24, Python 3 and Unity 6000.7.1f1 on macOS to repeat the
 local checks, including package verification and headless EditMode tests.
+
+Run `./scripts/native-test.sh` to check the crash handler, chaining and sampler on arm64 and x86_64 (via Rosetta). It runs outside the gate because it leaves crash reports in `~/Library/Logs/DiagnosticReports`.

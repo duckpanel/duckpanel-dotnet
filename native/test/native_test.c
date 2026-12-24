@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 int dp_install(const char *);
@@ -78,6 +79,21 @@ static void set(void (*fn)(int, siginfo_t *, void *)) {
 }
 
 static atomic_int ready, done;
+extern atomic_int dp_waiting;
+
+static void slow_recover(int sig, siginfo_t *info, void *ctx) {
+    ready = 1;
+    while (!dp_waiting) {}
+    nanosleep(&(struct timespec){.tv_nsec = 100000000}, NULL);
+    recover(sig, info, ctx);
+}
+
+static void *trap_worker(void *unused) {
+    (void)unused;
+    while (!ready) {}
+    __builtin_trap();
+}
+
 static thread_t main_port;
 static NOINLINE void c(void) { ready = 1; while (!done) {} }
 static NOINLINE void b(void) { c(); CHECK(done); }
@@ -101,7 +117,7 @@ static void *sample(void *unused) {
     return unused;
 }
 
-enum test { MAIN, WORKER, ABORT, TRAP, PREVIOUS, MOVE, ALT, LATER, UNINSTALL, CHAIN, NESTED, MOVE_NESTED, REINSTALL, SAMPLE, FAILURE, TRACED };
+enum test { MAIN, WORKER, ABORT, TRAP, PREVIOUS, MOVE, ALT, LATER, UNINSTALL, CHAIN, NESTED, MOVE_NESTED, CONCURRENT, REINSTALL, SAMPLE, FAILURE, TRACED };
 static void child(enum test t) {
     pthread_t thread;
     static char stack[65536];
@@ -109,6 +125,7 @@ static void child(enum test t) {
     if (t == ALT) CHECK(!sigaltstack(&alt, NULL));
     if (t == PREVIOUS || t == NESTED) set(previous);
     if (t == MOVE || t == MOVE_NESTED) set(recover);
+    if (t == CONCURRENT) set(slow_recover);
     CHECK(dp_install(path));
     CHECK(!sigaction(SIGSEGV, NULL, &saved));
     dp_set_context((const unsigned char *)"{}", 2);
@@ -122,14 +139,18 @@ static void child(enum test t) {
     case REINSTALL:
         CHECK(dp_install(path) == 1);
         break;
+    case CONCURRENT:
+        CHECK(!pthread_create(&thread, NULL, trap_worker, NULL));
+        // Fall through to a single recoverable fault.
     case MOVE: case MOVE_NESTED:
-        for (int i = 0; i < 1000; i++) {
+        for (int i = 0; i < (t == CONCURRENT ? 1 : 1000); i++) {
 #ifdef __arm64__
             __asm__ volatile("str wzr, [%0]" :: "r"(bad) : "memory");
 #else
             __asm__ volatile("movl %%eax, (%%rax)" :: "a"(bad) : "memory");
 #endif
         }
+        if (t == CONCURRENT) { pthread_join(thread, NULL); break; }
         read_record();
         CHECK(strstr(record, "\nend\nvoid\n") && strlen(record) < 4096);
         dp_set_context(NULL, 0);
@@ -211,7 +232,7 @@ static int verify(enum test t, int status, int marked) {
         return !status && i == 3;
     }
     int sig = WTERMSIG(status);
-    if (!WIFSIGNALED(status) || (t == TRAP ? sig != SIGTRAP && sig != SIGILL :
+    if (!WIFSIGNALED(status) || ((t == TRAP || t == CONCURRENT) ? sig != SIGTRAP && sig != SIGILL :
         sig != (t == ABORT ? SIGABRT : SIGSEGV))) return 0;
     snprintf(line, sizeof line, "duckpanel-native 1\nsignal %d\ncode ", sig);
     if (strncmp(record, line, strlen(line)) || strstr(record + 1, "duckpanel-native") ||
@@ -227,7 +248,7 @@ static int verify(enum test t, int status, int marked) {
 
 int main(void) {
     const char *names[] = {"main", "worker", "abort", "trap", "previous", "move", "altstack",
-        "later", "uninstall", "chain", "nested", "move then nested", "reinstall", "sample", "get_state failure", "traced flag"};
+        "later", "uninstall", "chain", "nested", "move then nested", "concurrent", "reinstall", "sample", "get_state failure", "traced flag"};
     int fd = mkstemp(path), failed = 0;
     CHECK(fd >= 0);
     for (int t = MAIN; t <= TRACED; t++) {

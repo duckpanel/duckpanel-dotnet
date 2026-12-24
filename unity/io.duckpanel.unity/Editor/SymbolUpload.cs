@@ -105,6 +105,8 @@ namespace Duckpanel.Unity.Editor
                         {
                             int status = (int)response.StatusCode;
                             string reason = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                            reason = reason.Replace(token, "[redacted]");
+                            if (reason.Length > 200) reason = reason.Substring(0, 200);
                             Log($"{label} HTTP {status} {reason}", true);
                             return status == 401 || status == 409 || status == 503;
                         }

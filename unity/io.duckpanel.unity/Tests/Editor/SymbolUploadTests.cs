@@ -117,7 +117,7 @@ namespace Duckpanel.Unity.Tests
         {
             calls++;
             if (request.Headers["Authorization"] != "Bearer " + Token || reject == 401)
-                return (401, "bad token " + Token);
+                return (401, "bad token " + Token + new string('x', 250));
             while (window.Count > 0 && window.Peek() < DateTime.UtcNow.AddMinutes(-1)) window.Dequeue();
             if (window.Count >= 30)
             {
@@ -206,6 +206,8 @@ namespace Duckpanel.Unity.Tests
             File.Copy(dwarf, dwarf + "2");
             Upload();
             StringAssert.Contains(reason, warnings.Single());
+            if (status == 401)
+                StringAssert.EndsWith("bad token [redacted]" + new string('x', 180), warnings.Single());
             Assert.AreEqual(status == 401 ? 1 : 2, calls);
         }
 

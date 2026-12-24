@@ -140,7 +140,7 @@ def check(case):
     if case in ("churn", "caught", "uncaught"):
         assert names.count("ready") == 2, detail + " missing launch"
     if case.endswith("-stack"):
-        print("PASS" if errors else "INFO", case, detail)
+        print("INFO", case, detail)
         return
     expected = {
         "main": ("SIGSEGV", "signal", True),
@@ -157,8 +157,10 @@ def check(case):
         symbols(errors[0])
     elif case == "kill":
         assert status == -signal.SIGKILL, detail
-    elif case in ("abort", "worker"):
-        assert status != 0, detail
+    elif case == "abort":
+        assert status == -signal.SIGABRT, detail
+    elif case == "worker":
+        assert status == -signal.SIGSEGV, detail
     else:
         assert status == 0, detail
     if case in ("hang", "disabled"):

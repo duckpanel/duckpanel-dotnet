@@ -31,6 +31,14 @@ public sealed partial class DeliveryTests
         Assert.False(File.Exists(Saved));
     }
 
+    [Fact]
+    public async Task RaisingHangThresholdWithoutSamplerDoesNotWarn()
+    {
+        options.HangThresholdMs = 3000;
+        await using var client = Open();
+        Assert.Empty(warnings);
+    }
+
     [Theory]
     [InlineData(100, 500)]
     [InlineData(double.NaN, 2000)]
@@ -38,6 +46,7 @@ public sealed partial class DeliveryTests
     public async Task HangSettings(double value, double expected)
     {
         Assert.Equal(2000, options.HangErrorMs);
+        options.NativeSampler = () => null;
         options.HangErrorMs = value;
         await using var client = Open();
         Assert.Equal(expected, client.HangErrorMs);

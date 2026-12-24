@@ -89,7 +89,8 @@ public sealed partial class DuckpanelClient
             ms = 2000;
         }
         if (ms <= 0 || ms >= HangThreshold) return ms;
-        Warn("duckpanel: hang_error_ms clamped to " + HangThreshold.ToString(CultureInfo.InvariantCulture));
+        if (nativeSampler != null)
+            Warn("duckpanel: hang_error_ms clamped to " + HangThreshold.ToString(CultureInfo.InvariantCulture));
         return HangThreshold;
     }
 

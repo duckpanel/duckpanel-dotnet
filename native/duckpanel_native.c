@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #ifdef DP_TEST
+atomic_int dp_waiting;
 int dp_fault, dp_fail_state, dp_traced;
 #endif
 
@@ -274,10 +275,20 @@ static void capture(int fd, int sig, siginfo_t *info, Registers r) {
 }
 
 static void handle(int sig, siginfo_t *info, void *ctx) {
-    pthread_t self = pthread_self(), owner = NULL;
-    bool first = atomic_compare_exchange_strong(&crashing, &owner, self);
-    if (!first && owner == self) goto restore_all;
-    if (!first) sleep(2);
+    pthread_t self = pthread_self(), owner;
+    bool first;
+    for (int waited = 0; ; waited++) {
+        owner = NULL;
+        first = atomic_compare_exchange_strong(&crashing, &owner, self);
+        if (first) break;
+        if (owner == self) goto restore_all;
+        if (waited == 2000) break;
+#ifdef DP_TEST
+        dp_waiting = 1;
+#endif
+        // A chained handler may recover and release the gate.
+        nanosleep(&(struct timespec){.tv_nsec = 1000000}, NULL);
+    }
     ucontext_t *u = ctx;
     uintptr_t pc = PC(u->uc_mcontext->__ss);
     int fd = file;
