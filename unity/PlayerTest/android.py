@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from http.server import HTTPServer
 from urllib.parse import parse_qs, urlsplit
 import zipfile
@@ -24,6 +25,11 @@ apk = root / "probe.apk"
 llvm = Path(os.environ["LLVM_BIN"])
 game = "libil2cpp.so"
 uploads = []
+ids = {}
+
+
+def failure(item):
+    print("FAIL", item, traceback.format_exc().replace(token, "[redacted]"), flush=True)
 
 
 class Fake(run.Ingest):
@@ -57,52 +63,64 @@ def cache():
     return subprocess.check_output(["du", "-sk", path], text=True).split()[0] if path.exists() else "0"
 
 
-def build(previous=0):
+def build():
     free = shutil.disk_usage(root).free >> 30
     print("INFO disk", free, "GiB free")
     assert free >= 40, "disk below 40 GiB"
     uploads.clear()
     print("INFO gradle before", cache(), "KiB")
     started = time.time_ns()
-    # run.build prints the editor log tail on failure. Check it before echoing.
+    # run.build prints the editor log tail on failure. Redact it before echoing.
     output = io.StringIO()
     try:
         with contextlib.redirect_stdout(output):
             run.build(apk, "-buildTarget", "Android")
     finally:
         print(f"INFO build {(time.time_ns()-started)/1e9:.1f}s gradle after {cache()} KiB")
-        for file in root.rglob("*.log"):
-            assert token.encode() not in file.read_bytes(), f"token in {file.name}"
         if output.getvalue():
             print(output.getvalue().replace(token, "[redacted]"))
+    return started
+
+
+def verify_symbols(started, previous):
+    for file in root.rglob("*.log"):
+        assert token.encode() not in file.read_bytes(), f"token in {file.name}"
     log = (root / "build.log").read_text(errors="replace")
     assert "no symbols.zip" not in log, "post-build missed symbols.zip"
     archive, = root.glob("*.symbols.zip")
     stamp = archive.stat().st_mtime_ns
     print("INFO sizes APK", apk.stat().st_size, "symbols.zip", archive.stat().st_size, "bytes")
     assert stamp >= started and stamp > previous, "stale symbols.zip"
-    ids = {}
     expected = []
     with zipfile.ZipFile(archive) as files:
         for entry in files.namelist():
             if not entry.endswith((".so.dbg", ".so.sym", ".so")):
                 continue
             assert entry.startswith("arm64-v8a/"), entry
-            path = files.extract(entry, root)
+            path = Path(files.extract(entry, root))
             name = re.sub(r"\.(dbg|sym)$", "", path.name)
             notes = subprocess.check_output([llvm / "llvm-readelf", "-n", path], text=True)
-            ids[name] = re.search(r"Build ID: ([0-9a-f]+)", notes)[1]
+            match = re.search(r"Build ID:\s*([0-9a-f]+)", notes)
+            assert match, f"missing build id in {entry}"
+            ids[name] = match[1]
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
             expected.append((name, digest, digest))
     assert game in ids and "libunity.so" in ids, ids
     # Exact payload equality also proves that the uploaded ELF has the zip's build id.
     assert sorted(uploads) == sorted(expected), (uploads, expected)
-    return stamp, ids
 
 
 def adb(*args, allow_missing=False):
-    result = subprocess.run([os.environ["ADB"], "-s", os.environ["ANDROID_SERIAL"], *args],
-                            capture_output=True, text=True, errors="replace", timeout=90)
+    command = [os.environ["ADB"]]
+    if args != ("start-server",):
+        command.extend(["-s", os.environ["ANDROID_SERIAL"]])
+    command.extend(args)
+    for attempt in range(2):
+        result = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=90)
+        if (attempt or not result.returncode or args in (("start-server",), ("wait-for-device",))
+                or not re.search(r"device(?: \S+)? not found", result.stderr, re.I)):
+            break
+        adb("wait-for-device")
     assert token not in result.stdout + result.stderr, "token in device log"
     if result.returncode and not (allow_missing and result.returncode == 1 and not result.stderr):
         raise RuntimeError((args, result.stdout[-300:], result.stderr[-300:]))
@@ -190,6 +208,7 @@ def native(case, report):
         symbol = "fault_abort"
     image = modules[fault["module"]]
     assert image["name"] == game, image
+    assert game in ids, "missing matching libil2cpp symbols"
     pc = int(fault["addr"], 16) - int(image["base"], 16)
     if case == "abort":
         # The core restores the arm64 return address. Look up the call instruction.
@@ -226,17 +245,24 @@ def check(case):
 
 def exercise(port):
     failed = False
+    adb("start-server")
+    adb("wait-for-device")
+    adb("shell", "settings", "put", "secure", "immersive_mode_confirmations", "confirmed")
     try:
-        assert "Success" in adb("install", "-r", apk), "install failed"
+        installed = adb("install", "-r", apk)
+        assert "Success" in installed, installed
         adb("reverse", "--no-rebind", port, port)
         try:
             for case in "main worker abort fallback bypass quick java caught churn uncaught disabled".split():
                 try:
                     print("PASS", case, check(case))
-                except Exception as exc:
+                except Exception:
                     failed = True
-                    print("FAIL", case, repr(exc)[:800])
-                    adb("shell", "am", "force-stop", bundle)
+                    failure(case)
+                    try:
+                        adb("shell", "am", "force-stop", bundle)
+                    except Exception:
+                        failure(case + " cleanup")
         finally:
             adb("reverse", "--remove", port)
     finally:
@@ -255,22 +281,43 @@ with HTTPServer(("127.0.0.1", 0), Fake) as server:
     endpoint = f"http://127.0.0.1:{server.server_port}"
     os.environ.update(DUCKPANEL_URL=endpoint, DUCKPANEL_UPLOAD_TOKEN=token, DUCKPANEL_UPLOAD_SYMBOLS="true")
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    item = "symbols"
+    failed = False
     try:
-        stamp, ids = build()
-        print("PASS symbols", ids)
-        item = "rebuild"
-        stamp, ids = build(stamp)
-        print("PASS rebuild", ids)
-        if sys.argv[2:] == ["--build-only"]:
-            sys.exit(0)
-        item = "device"
-        failed = exercise(f"tcp:{server.server_port}")
-        print("INFO ANR not provable here")
-        print("INFO OOM not provable here")
-        sys.exit(int(failed or getattr(server, "invalid_batch", False)))
-    except Exception as exc:
-        print("FAIL", item, repr(exc).replace(token, "[redacted]")[:800])
-        sys.exit(1)
+        build_only = sys.argv[2:] == ["--build-only"]
+        first = root / "first.apk"
+        saved = False
+        for item in ("symbols", "rebuild"):
+            try:
+                previous = max((f.stat().st_mtime_ns for f in root.glob("*.symbols.zip")), default=0)
+                if item == "rebuild" and not build_only:
+                    shutil.copyfile(apk, first)
+                    saved = True
+                started = build()
+            except Exception:
+                failed = True
+                failure(item)
+                if item == "symbols" or build_only:
+                    sys.exit(1)
+                # The first build's extracted symbols and IDs are still intact.
+                print("INFO device using first APK after rebuild failure")
+                if saved:
+                    first.replace(apk)
+                break
+            ids.clear()
+            try:
+                verify_symbols(started, previous)
+                print("PASS", item, ids)
+            except Exception:
+                failed = True
+                failure(item)
+        if not build_only:
+            try:
+                failed |= exercise(f"tcp:{server.server_port}")
+            except Exception:
+                failed = True
+                failure("device")
+            print("INFO ANR not provable here")
+            print("INFO OOM not provable here")
     finally:
         server.shutdown()
+    sys.exit(int(failed or getattr(server, "invalid_batch", False)))

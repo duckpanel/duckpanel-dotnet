@@ -16,7 +16,6 @@ done
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/duckpanel.XXXXXXXX")
 trap 'rm -rf "$scratch"' EXIT
 trap 'exit 1' INT TERM HUP
-"$ADB" -s "$ANDROID_SERIAL" shell settings put secure immersive_mode_confirmations confirmed
 dotnet build src/Duckpanel -c Release
 # Leave out Tests so the probe can use the existing PlayTests friend assembly.
 package="$scratch/io.duckpanel.unity"
