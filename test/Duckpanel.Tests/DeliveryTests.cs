@@ -300,6 +300,92 @@ public sealed class DeliveryTests : IAsyncLifetime
     private static string? Session(JsonElement e) => Props(e).GetProperty("$session_id").GetString();
 
     [Fact]
+    public async Task TimingUsesMonotonicTimeAndOnlyPerformanceProperties()
+    {
+        double ms = 0;
+        var now = DateTimeOffset.UnixEpoch;
+        options.UtcNow = () => now;
+        options.MonotonicClock = () => ms;
+        options.Platform = "linux";
+        options.Screen = "800x600";
+        options.Ttl = new { days = 7 };
+        await using var c = Open();
+        c.Register(new { plan = "pro" });
+        c.Time("checkout");
+        now = now.AddDays(1);
+        ms += 1234;
+        c.TimeEnd("checkout", new { cart = 3 });
+        Assert.Equal(0, c.TrailCount);
+        foreach (var key in new[] { "$x", "$name", "$duration_ms" })
+        {
+            c.Time("bad");
+            c.TimeEnd("bad", new Dictionary<string, int> { [key] = 1 });
+        }
+        await c.FlushAsync();
+        Assert.Equal(3, warnings.Count);
+        var e = Assert.Single(Events());
+        Assert.Equal("$timing", e.GetProperty("event").GetString());
+        Assert.Equal(7, e.GetProperty("ttl_days").GetInt32());
+        Assert.NotNull(Session(e));
+        var props = Props(e);
+        Assert.Equal("checkout", props.GetProperty("$name").GetString());
+        Assert.Equal(1234, props.GetProperty("$duration_ms").GetInt32());
+        Assert.Equal(3, props.GetProperty("cart").GetInt32());
+        Assert.Equal("linux", props.GetProperty("$platform").GetString());
+        foreach (var key in new[] { "plan", "$locale", "$screen", "$environment" })
+            Assert.False(props.TryGetProperty(key, out _));
+    }
+
+    [Fact]
+    public async Task TimingLimitsRestartsAndRounds()
+    {
+        double ms = 0;
+        options.MonotonicClock = () => ms;
+        await using var c = Open();
+        c.Time("");
+        c.Time(string.Concat(Enumerable.Repeat("😀", 256)));
+        for (int i = 0; i < 100; i++) c.Time(i.ToString());
+        c.Time("extra");
+        c.TimeEnd("extra");
+        Assert.Equal(4, warnings.Count);
+        ms = 100;
+        c.Time("0");
+        ms += 0.5;
+        c.TimeEnd("0");
+        foreach (double duration in new[] { 2.5, 1.4, 86400000.0, 86400001.0 })
+        {
+            c.Time("extra");
+            ms += duration;
+            c.TimeEnd("extra");
+        }
+        await c.FlushAsync();
+        Assert.Equal(6, warnings.Count);
+        Assert.Equal(new[] { 1, 3, 1, 86400000 }, Events().Select(e => Props(e).GetProperty("$duration_ms").GetInt32()));
+    }
+
+    [Fact]
+    public async Task TimingSurvivesResetButNotOptOut()
+    {
+        options.MonotonicClock = () => 0;
+        await using var c = Open();
+        c.Time("old");
+        c.OptOut();
+        c.Time("");
+        c.Time("ignored");
+        c.TimeEnd("missing");
+        c.OptIn();
+        Assert.Empty(warnings);
+        c.TimeEnd("old");
+        c.TimeEnd("ignored");
+        c.Time("kept");
+        c.Reset();
+        c.TimeEnd("kept");
+        await c.FlushAsync();
+        Assert.Equal(2, warnings.Count);
+        Assert.Equal("kept", Props(Assert.Single(Events())).GetProperty("$name").GetString());
+    }
+
+    [Fact]
     public async Task IdentityAndPropertiesSurviveLaunchUntilReset()
     {
         string anon;

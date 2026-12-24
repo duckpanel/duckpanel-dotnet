@@ -97,6 +97,17 @@ bool optedOut = client.HasOptedOut();
 client.OptIn();
 ```
 
+## Custom timings
+
+Call `client.Time("checkout")` before an operation and `client.TimeEnd("checkout", new { cart = 3 })`
+when it finishes. The SDK sends `$timing` with the name and elapsed milliseconds, rounded to the nearest
+millisecond with halves rounded up. Changes to the wall clock do not affect the measurement.
+
+Use names of 1 to 255 Unicode code points. Starting the same name again restarts it. Up to 100 timers
+can run at once. Timings over 24 hours and events with caller keys starting with `$` are dropped.
+Timings use the client’s default lifetime and omit registered properties and error breadcrumbs.
+Opting out clears running timers. Resetting identity keeps them.
+
 ## Screens
 
 Call `client.Screen("Order details")` when the view changes. The SDK adds the name to the error trail

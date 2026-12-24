@@ -39,6 +39,7 @@ public sealed class DuckpanelOptions
     internal string? DeviceModel { get; set; }
     internal string? Screen { get; set; }
     internal string? Platform { get; set; }
+    internal Func<double>? MonotonicClock { get; set; }
     internal Func<DateTimeOffset> UtcNow { get; set; } = () => DateTimeOffset.UtcNow;
     internal TimeSpan RequestTimeout { get; set; } = TimeSpan.FromSeconds(30);
 }
@@ -124,6 +125,7 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
         limit = Clamp(options.MaxQueuedEvents, 100, 100000, "max_queued_events");
         interval = Clamp(options.FlushInterval.TotalMilliseconds, 1000, 600000, "flush_interval");
         utcNow = options.UtcNow;
+        monotonicClock = options.MonotonicClock ?? (() => clock.Elapsed.TotalMilliseconds);
         optedOut = options.OptOutByDefault;
         automatic = AutomaticProperties(options);
         release = options.Release;

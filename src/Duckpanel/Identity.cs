@@ -109,7 +109,11 @@ public sealed partial class DuckpanelClient
         optedOut = value;
         state.OptedOut = value;
         trail.Clear();
-        if (value) ClearPending();
+        if (value)
+        {
+            timers.Clear();
+            ClearPending();
+        }
     });
 
     public void Reset() => Persist(() =>
