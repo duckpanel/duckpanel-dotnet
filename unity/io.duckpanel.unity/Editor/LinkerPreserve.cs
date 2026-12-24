@@ -31,7 +31,9 @@ namespace Duckpanel.Unity.Editor
 #if UNITY_6000_0_OR_NEWER
             Generate(null, stripAnonymousTypes, report).Save(path);
 #else
+#pragma warning disable CS0618 // Obsolete on some older editors, still the only list on others.
             Generate(data?.inputDirectory, stripAnonymousTypes, report).Save(path);
+#pragma warning restore CS0618
 #endif
             return path;
         }

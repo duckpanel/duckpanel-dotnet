@@ -6,8 +6,8 @@
   the name as a string, or the number as text for an unnamed value.
 
 - **Fixed** — Unity dropped events when managed code stripping was Low, Medium or High.
-  In Unity 6, the default levels (Minimal for IL2CPP and Disabled for Mono)
-  were unaffected. Earlier Unity versions may default to Low. Check Player
+  In Unity 6 and 2022.3, the default levels (Minimal for IL2CPP and Disabled for Mono)
+  were unaffected. Other versions were not checked. Check Player
   Settings → Managed Stripping Level or use the workaround below.
   The package now keeps the Duckpanel assembly and the game's anonymous types.
   This also prevents anonymous event properties from disappearing at Medium or High.
