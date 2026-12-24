@@ -22,6 +22,7 @@
     <InternalsVisibleTo Include="Duckpanel.Tests" />
     <InternalsVisibleTo Include="Duckpanel.Unity" />
     <InternalsVisibleTo Include="Duckpanel.Unity.Tests" />
+    <InternalsVisibleTo Include="Duckpanel.Unity.PlayTests" />
     <InternalsVisibleTo Include="Duckpanel.ConformanceAdapter" />
   </ItemGroup>
 </Project>
