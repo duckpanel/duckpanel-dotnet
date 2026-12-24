@@ -145,6 +145,9 @@ internal sealed partial class NativeStack
         name is "libunity.so" or "libgame.so" or "libmain.so" or "libc++_shared.so" or "libswappywrapper.so" or "libduckpanel.so" ||
         Path.GetExtension(name) is ".oat" or ".odex" or ".vdex" or ".dex";
 
+    private static bool AndroidInApp(string path, string root, string name) =>
+        path.StartsWith(root, StringComparison.Ordinal) && !IsRuntime(name);
+
     private void Resolve(List<ulong> addresses, List<Mapping> maps, Func<string, long?>? inode, string root)
     {
         foreach (var address in addresses)
@@ -170,8 +173,7 @@ internal sealed partial class NativeStack
                     try { ReadElf(image, module, inode); }
                     catch (Exception) { } // Missing or replaced image: keep the mapping.
                 }
-                image.InApp = image.Path.StartsWith(root, StringComparison.Ordinal) &&
-                    !IsRuntime(file) && !IsRuntime((string)module["name"]!);
+                image.InApp = AndroidInApp(image.Path, root, file) && !IsRuntime((string)module["name"]!);
                 image.Index = Modules.Count;
                 Modules.Add(module);
             }

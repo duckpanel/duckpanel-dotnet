@@ -236,7 +236,7 @@ public sealed partial class DuckpanelClient
         {
             var crash = ReadPrevious(previous?.Pid ?? 0);
             var exit = previous is { } run ? ReadExit(run.Pid, run.Start) : null;
-            // Resolve CRASH_NATIVE tombstones here before falling back to our signal.
+            crash = NativeStack.ResolveTombstone(crash, exit);
             if (crash is { Signal: not null, Void: false })
             {
                 Report(crash.Signal, crash.Message!, crash.Frames, false, null, true, crash.Modules, "signal",
