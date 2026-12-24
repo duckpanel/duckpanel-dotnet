@@ -130,12 +130,14 @@ to black out its region. Masking happens before resizing. **Setting
 - With masking on, only marked regions and active uGUI `InputField` and
   TMP `TMP_InputField` controls are blacked out. Nothing else is hidden.
 - With masking on, UI Toolkit text fields in an active document or a region
-  the SDK cannot locate cause the entire screenshot to be skipped.
+  the SDK cannot locate, such as a masked region crossing the camera plane,
+  cause the entire screenshot to be skipped.
 - No screenshots in batch mode, headless or on dedicated servers. Capture
   requires Unity's Screen Capture and Image Conversion modules.
-- The package tests do not prove ScreenCapture itself or overlay canvases on
-  real pixels. Both were checked once by hand in a windowed player on one Mac.
-  Retina scaling could not be checked because that player rendered at the
+- The package tests do not run ScreenCapture itself or overlay canvases on
+  real pixels. A windowed player on one Mac checked the SDK's own end-of-frame
+  capture with ScreenCapture, and the masking of overlay and camera canvases on
+  real pixels. Retina scaling is unproven because that player rendered at the
   window's point size. If the capture dimensions differ from
   `Screen.width × Screen.height`, the SDK skips the screenshot.
 - At most one attempt every two seconds. The report waits up to one second.
