@@ -16,11 +16,21 @@ namespace Duckpanel.Unity
             string Sample();
         }
 
-#if UNITY_STANDALONE_OSX && !UNITY_EDITOR
+        internal const string MacLibrary = "duckpanel";
+        internal const string IosLibrary = "__Internal";
+
+        internal static string Binding(bool editor, bool ios, bool osx) =>
+            editor ? null : ios ? IosLibrary : osx ? MacLibrary : null;
+
+#if (UNITY_STANDALONE_OSX || UNITY_IOS) && !UNITY_EDITOR
         internal const bool Player = true;
         private sealed class Plugin : IPlugin
         {
-            private const string Library = "duckpanel";
+#if UNITY_IOS
+            private const string Library = IosLibrary;
+#else
+            private const string Library = MacLibrary;
+#endif
             [DllImport(Library)] private static extern int dp_install(string path);
             [DllImport(Library)] private static extern void dp_uninstall();
             [DllImport(Library)] private static extern void dp_set_context(byte[] data, int length);

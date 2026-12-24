@@ -245,5 +245,30 @@ namespace Duckpanel.Unity.Tests
                 BuildTarget.StandaloneLinux64, BuildTarget.StandaloneWindows, BuildTarget.StandaloneWindows64 })
                 Assert.IsFalse(importer.GetCompatibleWithPlatform(target), target.ToString());
         }
+
+        [Test]
+        public void IosPlayerOnly()
+        {
+            var importer = (PluginImporter)AssetImporter.GetAtPath(
+                "Packages/io.duckpanel.unity/Plugins/iOS/duckpanel_native.c");
+            Assert.IsNotNull(importer);
+            Assert.IsFalse(importer.GetCompatibleWithEditor());
+            Assert.IsFalse(importer.GetCompatibleWithAnyPlatform());
+            Assert.IsTrue(importer.GetCompatibleWithPlatform(BuildTarget.iOS));
+            foreach (var target in new[] { BuildTarget.StandaloneOSX, BuildTarget.Android, BuildTarget.WebGL,
+                BuildTarget.StandaloneLinux64, BuildTarget.StandaloneWindows, BuildTarget.StandaloneWindows64 })
+                Assert.IsFalse(importer.GetCompatibleWithPlatform(target), target.ToString());
+        }
+
+        [TestCase(false, true, false, "__Internal")]
+        [TestCase(false, false, true, "duckpanel")]
+        [TestCase(true, true, false, null)]
+        [TestCase(true, false, true, null)]
+        [TestCase(false, false, false, null)]
+        public void BindingPerBuild(bool editor, bool ios, bool osx, string library)
+        {
+            Assert.AreEqual(library, NativeCrashes.Binding(editor, ios, osx));
+            Assert.IsFalse(NativeCrashes.Player);
+        }
     }
 }

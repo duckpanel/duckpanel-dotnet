@@ -14,3 +14,4 @@ unity/TestProject/ProjectSettings/*
 unity/io.duckpanel.unity/Plugins/Duckpanel.dll
 /dist/
 unity/io.duckpanel.unity/Plugins/macOS/libduckpanel.dylib
+unity/io.duckpanel.unity/Plugins/iOS/duckpanel_native.c
