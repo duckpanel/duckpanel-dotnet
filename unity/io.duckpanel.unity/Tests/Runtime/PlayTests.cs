@@ -7,6 +7,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using NUnit.Framework;
 using UnityEngine;
@@ -152,6 +153,9 @@ namespace Duckpanel.Unity.PlayTests
                     // check covers the coroutine, so drive its capture step directly here.
                     yield return new WaitUntil(() => Screenshots.Pending || Time.realtimeSinceStartup > deadline);
                     Assert.IsTrue(Screenshots.Pending, name);
+                    // The batch-mode editor has no Game View.
+                    if (name == "Headless")
+                        LogAssert.Expect(LogType.Error, new Regex("CaptureScreenshotAsTexture"));
                     Screenshots.Capture(client);
                 }
                 yield return new WaitUntil(() => Screenshots.Pending || ReportProps() != null ||
