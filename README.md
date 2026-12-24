@@ -97,6 +97,19 @@ bool optedOut = client.HasOptedOut();
 client.OptIn();
 ```
 
+## Screens
+
+Call `client.Screen("Order details")` when the view changes. The SDK adds the name to the error trail
+and includes it as `$screen_name` on subsequent error reports. Use a stable name without personal data.
+Names are limited to 200 Unicode code points. Empty names are ignored.
+
+For apps that route by URL or path, `RouteName` removes the query and fragment and replaces ID-like
+path segments with `*`.
+
+```csharp
+client.Screen(DuckpanelClient.RouteName("/orders/8841?tab=items")); // /orders/*
+```
+
 ## Capture errors
 
 Set `DuckpanelOptions.BeforeSend` to edit a report before rate limiting.

@@ -479,6 +479,63 @@ public sealed class DeliveryTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ScreenAppearsOnReportsAndInTrail()
+    {
+        var seen = new List<object?>();
+        options.BeforeSend = report =>
+        {
+            seen.Add(report["$screen_name"]);
+            return report;
+        };
+        await using var c = Open();
+        c.Track("opened");
+        c.Screen("Order 8841");
+        c.CaptureError(new Exception("manual"));
+        c.Reset();
+        c.CaptureLog("Log", "log", new(), true);
+        await c.FlushAsync();
+        c.OptOut();
+        c.OptIn();
+        c.CaptureUnhandled(new Exception("fatal"), true);
+        await c.FlushAsync();
+
+        Assert.Equal(3, seen.Count);
+        Assert.All(seen, name => Assert.Equal("Order 8841", name));
+        var reports = Events().Skip(1).Select(e => e.GetProperty("props")).ToArray();
+        Assert.Equal(3, reports.Length);
+        Assert.All(reports, report => Assert.Equal("Order 8841", report.GetProperty("$screen_name").GetString()));
+        var trail = reports[0].GetProperty("$trail");
+        Assert.Equal("event", trail[0].GetProperty("kind").GetString());
+        Assert.Equal("screen", trail[1].GetProperty("kind").GetString());
+        Assert.Equal("Order 8841", trail[1].GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public async Task ScreenValidatesNamesEvenWhileOptedOut()
+    {
+        await using var c = Open();
+        c.OptOut();
+        c.Screen("Settings");
+        c.Screen(null!);
+        c.CaptureError(new Exception("ignored"));
+        Assert.Equal(0, c.TrailCount);
+        c.OptIn();
+        c.CaptureError(new Exception("first"));
+        var expected = new string('a', 199) + "😀";
+        c.Screen(expected + "x");
+        c.Screen("");
+        c.CaptureError(new Exception("second"));
+        await c.FlushAsync();
+
+        Assert.Equal(3, warnings.Count);
+        Assert.All(warnings, warning => Assert.StartsWith("duckpanel: ", warning));
+        var reports = Events().Select(e => e.GetProperty("props")).ToArray();
+        Assert.Equal("Settings", reports[0].GetProperty("$screen_name").GetString());
+        Assert.Equal(expected, reports[1].GetProperty("$screen_name").GetString());
+        Assert.Equal(expected, Assert.Single(reports[1].GetProperty("$trail").EnumerateArray()).GetProperty("message").GetString());
+    }
+
+    [Fact]
     public async Task ErrorPathsIncludeMechanismBeforeAndAfterHook()
     {
         var seen = new List<object?>();

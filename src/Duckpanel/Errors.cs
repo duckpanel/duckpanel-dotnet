@@ -110,8 +110,8 @@ public sealed partial class DuckpanelClient
         var crumbs = new JsonArray();
         foreach (var item in trail)
         {
-            var crumb = new JsonObject { ["t"] = item.Time, ["kind"] = "event", ["message"] = item.Name };
-            crumb["data"] = Json.Read(item.Data.GetRawText());
+            var crumb = new JsonObject { ["t"] = item.Time, ["kind"] = item.Data == null ? "screen" : "event", ["message"] = item.Name };
+            if (item.Data is JsonValue crumbData) crumb["data"] = Json.Read(crumbData.GetRawText());
             FitCrumb(crumb);
             crumbs.Add(crumb);
         }
@@ -128,6 +128,7 @@ public sealed partial class DuckpanelClient
             ["$repeats"] = 0
         };
         if (modules != null) report["$modules"] = modules;
+        if (screenName != null) report["$screen_name"] = screenName;
         if (!string.IsNullOrEmpty(release)) report["$release"] = Cut(release!);
         if (context != null && Properties(context) is JsonValue data)
             report["$context"] = Json.Read(data.GetRawText());

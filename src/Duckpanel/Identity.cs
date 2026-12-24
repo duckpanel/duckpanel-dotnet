@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -18,7 +19,7 @@ public sealed partial class DuckpanelClient
     private volatile bool optedOut;
     private string session = Guid.NewGuid().ToString();
     private DateTimeOffset? lastEvent;
-    private readonly Queue<(long Time, string Name, JsonValue Data)> trail = new();
+    private readonly Queue<(long Time, string Name, JsonValue? Data)> trail = new();
     internal int TrailCount => trail.Count;
 
     internal static Dictionary<string, object> AutomaticProperties(DuckpanelOptions options)
@@ -68,6 +69,37 @@ public sealed partial class DuckpanelClient
         state.Dropped = 0;
         deadline = long.MaxValue;
     }
+
+    private string? screenName;
+
+    public static string RouteName(string route)
+    {
+        if (route == null) return "";
+        int end = route.IndexOfAny(new[] { '?', '#' });
+        var parts = (end < 0 ? route : route.Substring(0, end)).Split('/');
+        const string identifier = @"^(?:[0-9]+|[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}|" +
+            @"(?=.*[0-9])(?:[0-9A-Fa-f]{12,}|[A-Za-z0-9_-]{16,}))\z";
+        for (int i = 0; i < parts.Length; i++)
+            if (Regex.IsMatch(parts[i], identifier)) parts[i] = "*";
+        return string.Join("/", parts);
+    }
+
+    public void Screen(string name) => Post(() =>
+    {
+        if (string.IsNullOrEmpty(name))
+        {
+            Warn("duckpanel: screen requires a name");
+            return;
+        }
+        int end = 0;
+        for (int count = 0; count < 200 && end < name.Length; count++)
+            end += char.IsSurrogatePair(name, end) ? 2 : 1;
+        if (end < name.Length) Warn("duckpanel: screen name truncated to 200 characters");
+        screenName = name.Substring(0, end);
+        if (optedOut) return;
+        try { AddCrumb(utcNow().ToUnixTimeMilliseconds(), screenName, null); }
+        catch (Exception) { Warn("duckpanel: cannot record screen"); }
+    });
 
     public void OptOut() => SetConsent(true);
     public void OptIn() => SetConsent(false);
@@ -161,8 +193,13 @@ public sealed partial class DuckpanelClient
         if (!eventName.StartsWith("$", StringComparison.Ordinal) && Ttl.Validate(ttl, now, Warn) is Ttl shorter)
             days = Math.Min(days ?? 3650, shorter.EventDays(now));
         long time = now.ToUnixTimeMilliseconds();
-        if (trail.Count == 100) trail.Dequeue();
-        trail.Enqueue((time, eventName, caller));
+        AddCrumb(time, eventName, caller);
         Enqueue(Wire.Event(eventName, time, state.DistinctId, snapshot, days));
+    }
+
+    private void AddCrumb(long time, string name, JsonValue? data)
+    {
+        if (trail.Count == 100) trail.Dequeue();
+        trail.Enqueue((time, name, data));
     }
 }
