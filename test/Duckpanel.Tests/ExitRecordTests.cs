@@ -89,7 +89,9 @@ public sealed partial class DeliveryTests
 
     [Theory]
     [InlineData("Native Method")]
+    [InlineData("Native method")]
     [InlineData("Unknown Source")]
+    [InlineData("unavailable:42")]
     public async Task ExitRecordWithoutLocation(string source)
     {
         await LaunchExit(1);

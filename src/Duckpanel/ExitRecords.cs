@@ -38,13 +38,17 @@ internal sealed class ExitRecord
             int open = line.IndexOf('('), colon = line.LastIndexOf(':');
             if (open <= 3 || !line.EndsWith(")", StringComparison.Ordinal)) continue;
             var frame = new JsonObject { ["kind"] = "text", ["function"] = line.Substring(3, open - 3) };
-            if (line.Substring(open) is not ("(Native Method)" or "(Unknown Source)"))
+            if (line.Substring(open) is not ("(Native Method)" or "(Native method)" or "(Unknown Source)"))
             {
                 if (colon <= open + 1 ||
                     !int.TryParse(line.Substring(colon + 1, line.Length - colon - 2), NumberStyles.None,
                         CultureInfo.InvariantCulture, out int number)) continue;
-                frame["file"] = line.Substring(open + 1, colon - open - 1);
-                frame["line"] = number;
+                var file = line.Substring(open + 1, colon - open - 1);
+                if (file != "unavailable")
+                {
+                    frame["file"] = file;
+                    frame["line"] = number;
+                }
             }
             frames.Add(frame);
         }
