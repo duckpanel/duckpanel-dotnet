@@ -12,11 +12,22 @@ namespace Duckpanel.Unity
 
         internal void Handle(string condition, string stack, LogType kind)
         {
+            condition ??= "";
+            if (client.LogsEnabled)
+            {
+                client.RecordLog(condition);
+                if (!string.IsNullOrEmpty(stack) && kind is LogType.Exception or LogType.Error or LogType.Assert)
+                {
+                    foreach (var line in stack.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                        client.RecordLog(line);
+                }
+            }
+            if (!client.ErrorsEnabled) return;
+
             bool console = kind != LogType.Exception;
             if (console && (!client.ConsoleEnabled || (kind != LogType.Error && kind != LogType.Warning)))
                 return;
 
-            condition ??= "";
             int separator = console ? -1 : condition.IndexOf(':');
             string name = separator > 0 ? condition.Substring(0, separator).Trim() : condition.Trim();
             if (!console && (name is "System.OperationCanceledException" or "OperationCanceledException"

@@ -179,6 +179,7 @@ public sealed partial class DuckpanelClient
 
     internal IReadOnlyDictionary<string, Attachment> Held => held;
     private readonly bool attachLogs;
+    internal bool LogsEnabled => attachLogs;
     private readonly Queue<string> logRing = new();
     internal List<string> LogRing { get { lock (logRing) return logRing.ToList(); } }
 

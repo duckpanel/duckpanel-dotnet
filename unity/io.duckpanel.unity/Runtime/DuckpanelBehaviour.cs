@@ -54,7 +54,7 @@ namespace Duckpanel.Unity
 #if UNITY_EDITOR
             EditorApplication.pauseStateChanged += behaviour.EditorPauseChanged;
 #endif
-            if (client.ErrorsEnabled)
+            if (client.ErrorsEnabled || client.LogsEnabled)
             {
                 behaviour.LogHandler = new UnityLog(client).Handle;
                 Application.logMessageReceivedThreaded += behaviour.LogHandler;
