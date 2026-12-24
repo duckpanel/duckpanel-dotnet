@@ -49,7 +49,11 @@ public sealed partial class DuckpanelClient
 
     private void PostDuration(PerformanceKind kind, double ms, string? startKind = null) => Post(() =>
     {
-        try { RecordDuration(kind, ms, startKind); }
+        try
+        {
+            if (kind == PerformanceKind.Hangs) FinishHang(ms);
+            RecordDuration(kind, ms, startKind);
+        }
         catch (Exception) { Warn("duckpanel: cannot process input"); }
     });
 

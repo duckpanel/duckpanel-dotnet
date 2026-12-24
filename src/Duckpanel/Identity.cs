@@ -153,6 +153,7 @@ public sealed partial class DuckpanelClient
         trail.Clear();
         if (value)
         {
+            ClearNative();
             timers.Clear();
             lock (commands) pendingCount = 0;
             ClearWindow();
@@ -170,6 +171,7 @@ public sealed partial class DuckpanelClient
         session = Guid.NewGuid().ToString();
         lastEvent = null;
         trail.Clear();
+        ClearNative();
     });
 
     public void Identify(string userId) => Persist(() =>
@@ -252,5 +254,6 @@ public sealed partial class DuckpanelClient
     {
         if (trail.Count == 100) trail.Dequeue();
         trail.Enqueue((time, name, data));
+        PushContext();
     }
 }

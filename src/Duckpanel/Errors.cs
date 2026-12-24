@@ -105,7 +105,7 @@ public sealed partial class DuckpanelClient
         return frames;
     }
 
-    private void Report(string type, string message, JsonArray frames, bool handled, object? context, bool fatal = false, JsonArray? modules = null)
+    private JsonArray Crumbs()
     {
         var crumbs = new JsonArray();
         foreach (var item in trail)
@@ -115,21 +115,30 @@ public sealed partial class DuckpanelClient
             FitCrumb(crumb);
             crumbs.Add(crumb);
         }
+        return crumbs;
+    }
+
+    private void Report(string type, string message, JsonArray frames, bool handled, object? context,
+        bool fatal = false, JsonArray? modules = null, string mechanism = "exception", long? eventTime = null, JsonObject? previous = null)
+    {
         var report = new JsonObject
         {
             ["$error_type"] = Cut(type),
             ["$error_message"] = Cut(message, 8192),
             ["$handled"] = handled,
             ["$fatal"] = fatal,
-            ["$mechanism"] = "exception",
+            ["$mechanism"] = mechanism,
             ["$frames"] = frames,
-            ["$trail"] = crumbs,
+            ["$trail"] = previous?.GetValueOrDefault("$trail") as JsonArray ?? Crumbs(),
             ["$environment"] = Cut(environment),
             ["$repeats"] = 0
         };
         if (modules != null) report["$modules"] = modules;
         if (screenName != null) report["$screen_name"] = screenName;
         if (!string.IsNullOrEmpty(release)) report["$release"] = Cut(release!);
+        if (previous != null)
+            foreach (var field in new[] { "$screen_name", "$release", "$session_id" })
+                if (previous.GetValueOrDefault(field) is string value) report[field] = value;
         if (context != null && Properties(context) is JsonValue data)
             report["$context"] = Json.Read(data.GetRawText());
 
@@ -155,11 +164,12 @@ public sealed partial class DuckpanelClient
         report["$repeats"] = repeats;
         var nextSession = now - lastEvent > TimeSpan.FromMinutes(30) ? Guid.NewGuid().ToString() : session;
         foreach (var pair in automatic) report[pair.Key] = (string)pair.Value;
-        report["$session_id"] = nextSession;
+        report["$session_id"] = previous?.GetValueOrDefault("$session_id") as string ?? nextSession;
+        if (mechanism != "exception") report["$mechanism"] = mechanism;
         var props = FitReport(report);
         session = nextSession;
         lastEvent = now;
-        SubmitReport(Wire.Event("$error", time, state.DistinctId, props, lifetime?.EventDays(now)));
+        SubmitReport(Wire.Event("$error", eventTime ?? time, state.DistinctId, props, lifetime?.EventDays(now)));
     }
 
     private static string Cut(string text, int max = 1024)

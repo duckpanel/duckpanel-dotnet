@@ -78,9 +78,10 @@ public sealed partial class DuckpanelClient
         var kept = new JsonArray();
         var indices = new Dictionary<long, int>();
         int bytes = 2;
-        foreach (var frame in ArrayField(report, "$frames").OfType<JsonObject>())
+        var frames = ArrayField(report, "$frames");
+        foreach (var frame in frames.OfType<JsonObject>())
         {
-            if (frame.GetValueOrDefault("kind") is not "dotnet") continue;
+            if (frame.GetValueOrDefault("kind") is not ("dotnet" or "native")) continue;
             if (frame.GetValueOrDefault("module") is long index && index >= 0 && index < source.Count &&
                 source[(int)index] is JsonObject module && module.GetValueOrDefault("name") is string)
             {
@@ -101,12 +102,14 @@ public sealed partial class DuckpanelClient
                     continue;
                 }
             }
+            if (frame["kind"] is "native") { frame.Remove("module"); continue; }
             frame.Remove("kind");
             frame.Remove("module");
             frame.Remove("token");
             frame.Remove("il");
         }
-        if (kept.Count == 0) report.Remove("$modules");
+        frames.RemoveAll(item => item is JsonObject f && f.GetValueOrDefault("kind") is "native" && !f.ContainsKey("module"));
+        if (kept.Count == 0 && report.GetValueOrDefault("$mechanism") is not ("signal" or "hang")) report.Remove("$modules");
         else report["$modules"] = kept;
     }
 }

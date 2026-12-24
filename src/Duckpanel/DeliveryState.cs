@@ -75,6 +75,7 @@ internal sealed class Storage
 {
     private readonly Action<string> warn;
     private readonly string directory;
+    internal string FilePath(string name) => Path.Combine(directory, name);
     private readonly string file;
     private bool warned;
     private bool memoryOnly;
@@ -218,9 +219,9 @@ internal sealed class Storage
 
     internal volatile int FullWrites, JournalAppends;
 
-    internal void Save(DeliveryState state)
+    internal bool Save(DeliveryState state)
     {
-        if (memoryOnly) return;
+        if (memoryOnly) return false;
         try
         {
             Directory.CreateDirectory(directory);
@@ -231,7 +232,8 @@ internal sealed class Storage
             else File.Move(temp, path);
             if (File.Exists(Journal)) File.WriteAllBytes(Journal, Array.Empty<byte>());
             FullWrites++;
+            return true;
         }
-        catch (Exception) { SaveFailed(); }
+        catch (Exception) { SaveFailed(); return false; }
     }
 }

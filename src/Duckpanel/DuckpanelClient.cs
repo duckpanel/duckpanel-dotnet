@@ -31,6 +31,10 @@ public sealed class DuckpanelOptions
 
     /// <summary>Minimum hang duration in milliseconds. Defaults to 500 and cannot be below 250.</summary>
     public double HangThresholdMs { get; set; } = 500;
+    /// <summary>Milliseconds before a main-thread hang becomes an error. Nonpositive disables hang errors.</summary>
+    public double HangErrorMs { get; set; } = 2000;
+    internal Action<byte[]>? CrashContext { get; set; }
+    internal Func<string?>? NativeSampler { get; set; }
     /// <summary>Request screenshots on eligible errors where supported. Off by default.</summary>
     public bool AttachScreenshot { get; set; }
     /// <summary>Include recent device logs on eligible errors. Off by default.</summary>
@@ -164,6 +168,10 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
         sampleRate = ValidateRate(options.PerformanceSampleRate);
         HangThreshold = ValidateHangThreshold(options.HangThresholdMs);
         captureErrors = options.CaptureErrors;
+        crashContext = options.CrashContext;
+        awaitingRecovery = crashContext != null;
+        nativeSampler = options.NativeSampler;
+        HangErrorMs = ValidateHangError(options.HangErrorMs);
         beforeSend = options.BeforeSend;
         screenshotSource = options.AttachScreenshot ? options.ScreenshotSource : null;
         if (options.AttachScreenshot && screenshotSource == null)
@@ -295,7 +303,12 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
             if (clock.ElapsedMilliseconds >= deadline) Build();
             if (dirty || clock.ElapsedMilliseconds >= snapshotDeadline)
             {
-                storage.Save(state);
+                if (storage.Save(state))
+                {
+                    if (clearPrevious) DeleteNative("native.prev");
+                    if (clearHang && hang == null) DeleteNative("hang.json");
+                    clearPrevious = clearHang = false;
+                }
                 snapshotDeadline = long.MaxValue;
                 dirty = false;
             }
@@ -304,6 +317,12 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
 
             long next = Math.Min(summaryDeadline, Math.Min(deadline, snapshotDeadline));
             next = Math.Min(next, CheckUploads());
+            // The platform rotates its files before calling RecoverNative.
+            if (awaitingRecovery && !closed && flushes.Count == 0 && state.Outbox.Count > 0)
+            {
+                signal.Wait();
+                continue;
+            }
             if (!sending)
             {
                 var now = closeCutoff ?? clock.ElapsedMilliseconds;
