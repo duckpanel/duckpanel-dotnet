@@ -235,7 +235,6 @@ enum { SIGNALS = sizeof signals / sizeof *signals };
 static struct sigaction prior[NSIG];
 static atomic_int file = -1;
 static _Atomic(pthread_t) crashing;
-static int previous_size, time_start, padding;
 static char data[32768];
 static void handle(int, siginfo_t *, void *);
 
@@ -259,11 +258,11 @@ static void capture(int fd, int sig, siginfo_t *info, Registers r) {
     if (code < 0) put(&b, '-');
     number(&b, code < 0 ? -code : code, 10);
     append(&b, "\ntime ");
-    time_start = b.len;
     number(&b, now.tv_sec * 1000 + now.tv_nsec / 1000000, 10);
     context(&b);
     lseek(fd, 0, SEEK_SET);
     write(fd, data, b.len);
+    ftruncate(fd, b.len);
 #ifdef DP_TEST
     if (dp_fault) *(volatile int *)0 = 1;
 #endif
@@ -271,26 +270,14 @@ static void capture(int fd, int sig, siginfo_t *info, Registers r) {
     Stack stack;
     walk(&stack, bounds(pthread_self()), r);
     frames(&b, &stack, (Mono){0});
-    // An earlier handled fault may be longer. Overwrite its tail without
-    // truncating the file in a handler. Decimal time accepts leading spaces.
-    padding = 0;
-    if (b.len < previous_size) {
-        int pad = padding = previous_size - b.len;
-        volatile char *p = data;
-        for (int i = b.len - 1; i >= time_start; i--) p[i + pad] = p[i];
-        for (int i = 0; i < pad; i++) p[time_start + i] = ' ';
-        b.len += pad;
-        start = time_start;
-        lseek(fd, start, SEEK_SET);
-    }
     write(fd, data + start, b.len - start);
-    previous_size = b.len;
 }
 
 static void handle(int sig, siginfo_t *info, void *ctx) {
     pthread_t self = pthread_self(), owner = NULL;
     bool first = atomic_compare_exchange_strong(&crashing, &owner, self);
-    if (!first && owner != self) sleep(2);
+    if (!first && owner == self) goto restore_all;
+    if (!first) sleep(2);
     ucontext_t *u = ctx;
     uintptr_t pc = PC(u->uc_mcontext->__ss);
     int fd = file;
@@ -301,30 +288,20 @@ static void handle(int sig, siginfo_t *info, void *ctx) {
         else old->sa_handler(sig);
         if (PC(u->uc_mcontext->__ss) != pc) {
             if (first) {
-                if (fd >= 0) {
-                    // Reuse padding so repeated managed faults cannot grow the file.
-                    int reuse = padding < 5 ? padding : 5;
-                    int start = previous_size;
-                    if (reuse) {
-                        start = time_start + reuse;
-                        lseek(fd, time_start, SEEK_SET);
-                    }
-                    Buffer tail = {data, previous_size, sizeof data};
-                    append(&tail, "void\n");
-                    write(fd, data + start, tail.len - start);
-                    previous_size = tail.len - reuse;
-                }
+                if (fd >= 0) write(fd, "void\n", 5);
                 crashing = NULL;
             }
             return;
         }
     }
+restore_all:
     for (int i = 0; i < SIGNALS; i++)
         sigaction(signals[i], &prior[signals[i]], NULL);
 }
 
 int dp_install(const char *path) {
-    if (file >= 0 || !path) return 0;
+    if (file >= 0) return 1;
+    if (!path) return 0;
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd < 0) return 0;
     static char memory[65536];
@@ -334,7 +311,6 @@ int dp_install(const char *path) {
         close(fd);
         return 0;
     }
-    previous_size = 0;
     crashing = NULL;
     file = fd;
     struct sigaction sa = {.sa_sigaction = handle, .sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER};

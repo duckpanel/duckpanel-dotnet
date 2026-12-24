@@ -101,14 +101,14 @@ static void *sample(void *unused) {
     return unused;
 }
 
-enum test { MAIN, WORKER, ABORT, TRAP, PREVIOUS, MOVE, ALT, LATER, UNINSTALL, CHAIN, NESTED, SAMPLE, FAILURE, TRACED };
+enum test { MAIN, WORKER, ABORT, TRAP, PREVIOUS, MOVE, ALT, LATER, UNINSTALL, CHAIN, NESTED, MOVE_NESTED, REINSTALL, SAMPLE, FAILURE, TRACED };
 static void child(enum test t) {
     pthread_t thread;
     static char stack[65536];
     stack_t alt = {.ss_sp = stack, .ss_size = sizeof stack};
     if (t == ALT) CHECK(!sigaltstack(&alt, NULL));
-    if (t == PREVIOUS) set(previous);
-    if (t == MOVE) set(recover);
+    if (t == PREVIOUS || t == NESTED) set(previous);
+    if (t == MOVE || t == MOVE_NESTED) set(recover);
     CHECK(dp_install(path));
     CHECK(!sigaction(SIGSEGV, NULL, &saved));
     dp_set_context((const unsigned char *)"{}", 2);
@@ -119,7 +119,10 @@ static void child(enum test t) {
         break;
     case ABORT: abort();
     case TRAP: __builtin_trap();
-    case MOVE:
+    case REINSTALL:
+        CHECK(dp_install(path) == 1);
+        break;
+    case MOVE: case MOVE_NESTED:
         for (int i = 0; i < 1000; i++) {
 #ifdef __arm64__
             __asm__ volatile("str wzr, [%0]" :: "r"(bad) : "memory");
@@ -130,6 +133,7 @@ static void child(enum test t) {
         read_record();
         CHECK(strstr(record, "\nend\nvoid\n") && strlen(record) < 4096);
         dp_set_context(NULL, 0);
+        dp_fault = t == MOVE_NESTED;
         fault(NULL);
         break;
     case ALT:
@@ -193,7 +197,7 @@ static int verify(enum test t, int status, int marked) {
     read_record();
     if (strchr(record, '/')) return 0;
     if ((t == PREVIOUS || t == CHAIN || t == MOVE || t == LATER || t == UNINSTALL) && !marked) return 0;
-    if (t >= SAMPLE || t == ALT || t == LATER || t == UNINSTALL) {
+    if (t >= REINSTALL || t == ALT || t == LATER || t == UNINSTALL) {
         if (!WIFEXITED(status) || WEXITSTATUS(status)) return 0;
         if (t != SAMPLE) return !*record;
         if (!binary(cmd)) return 0;
@@ -211,15 +215,19 @@ static int verify(enum test t, int status, int marked) {
         sig != (t == ABORT ? SIGABRT : SIGSEGV))) return 0;
     snprintf(line, sizeof line, "duckpanel-native 1\nsignal %d\ncode ", sig);
     if (strncmp(record, line, strlen(line)) || strstr(record + 1, "duckpanel-native") ||
-        !strstr(record, "\ntime ") || !strstr(record, t == MOVE ? "context 0\n\n" : "context 2\n{}\n")) return 0;
-    if (t == NESTED) return !strstr(record, "frame ");
+        !strstr(record, "\ntime ") || !strstr(record, (t == MOVE || t == MOVE_NESTED) ? "context 0\n\n" : "context 2\n{}\n")) return 0;
+    if (t == MOVE_NESTED) {
+        const char *context = strstr(record, "context 0\n\n");
+        return !strstr(record, "\nvoid\n") && !strcmp(context, "context 0\n\n");
+    }
+    if (t == NESTED) return !marked && !strstr(record, "frame ");
     char *end = strstr(record, "\nend\n");
     return end && !end[5] && ((t != MAIN && t != WORKER) || binary(cmd));
 }
 
 int main(void) {
     const char *names[] = {"main", "worker", "abort", "trap", "previous", "move", "altstack",
-        "later", "uninstall", "chain", "nested", "sample", "get_state failure", "traced flag"};
+        "later", "uninstall", "chain", "nested", "move then nested", "reinstall", "sample", "get_state failure", "traced flag"};
     int fd = mkstemp(path), failed = 0;
     CHECK(fd >= 0);
     for (int t = MAIN; t <= TRACED; t++) {
