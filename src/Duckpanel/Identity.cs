@@ -73,12 +73,15 @@ public sealed partial class DuckpanelClient
     private string? screenName;
 
     /// <summary>Names a URL path as a screen: drops the query and fragment and replaces
-    /// id-like segments with <c>*</c>. Use it as <c>Screen(DuckpanelClient.RouteName(path))</c>.</summary>
+    /// id-like segments with <c>*</c>. An empty path is <c>/</c>; null gives an empty string.
+    /// Use it as <c>Screen(DuckpanelClient.RouteName(path))</c>.</summary>
     public static string RouteName(string route)
     {
         if (route == null) return "";
         int end = route.IndexOfAny(new[] { '?', '#' });
-        var parts = (end < 0 ? route : route.Substring(0, end)).Split('/');
+        var path = end < 0 ? route : route.Substring(0, end);
+        if (path.Length == 0) return "/";
+        var parts = path.Split('/');
         const string identifier = @"^(?:[0-9]+|[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}|" +
             @"(?=.*[0-9])(?:[0-9A-Fa-f]{12,}|[A-Za-z0-9_-]{16,}))\z";
         for (int i = 0; i < parts.Length; i++)

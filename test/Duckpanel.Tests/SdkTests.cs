@@ -30,6 +30,9 @@ public class SdkTests
     [InlineData("/abcdef123456/abcdef12345/deadbeefcafe", "/*/abcdef12345/deadbeefcafe")]
     [InlineData("/abcdefghijklm_-1/abcdefghijkl_-1/abcdefghijklmnop", "/*/abcdefghijkl_-1/abcdefghijklmnop")]
     [InlineData(null, "")]
+    [InlineData("", "/")]
+    [InlineData("?a=1", "/")]
+    [InlineData("#x", "/")]
     public void RouteNameMasksIdentifiers(string? route, string expected) =>
         Assert.Equal(expected, DuckpanelClient.RouteName(route!));
 }
