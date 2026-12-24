@@ -477,6 +477,85 @@ public sealed class DeliveryTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ErrorPathsIncludeMechanismBeforeAndAfterHook()
+    {
+        var seen = new List<object?>();
+        options.BeforeSend = report =>
+        {
+            seen.Add(report["$mechanism"]);
+            return report;
+        };
+        await using (var c = Open())
+        {
+            c.CaptureError(new Exception("manual"));
+            c.CaptureLog("Log", "log", new(), true);
+            c.CaptureUnhandled(new Exception("fatal"), true);
+            c.CaptureUnhandled(new Exception("nonfatal"), false);
+            await c.FlushAsync();
+        }
+
+        Assert.Equal(4, seen.Count);
+        Assert.All(seen, value => Assert.Equal("exception", value));
+        var reports = Events().Select(e => e.GetProperty("props")).ToArray();
+        Assert.All(reports, report =>
+        {
+            Assert.Equal("exception", report.GetProperty("$mechanism").GetString());
+            Assert.False(report.TryGetProperty("$screen_name", out _));
+        });
+        Assert.Equal(new[] { true, true, false, false }, reports.Select(p => p.GetProperty("$handled").GetBoolean()));
+        Assert.Equal(new[] { false, false, true, false }, reports.Select(p => p.GetProperty("$fatal").GetBoolean()));
+    }
+
+    [Fact]
+    public async Task FramePositionsUseOnlyKnownCoordinates()
+    {
+        static int Line([System.Runtime.CompilerServices.CallerLineNumber] int line = 0) => line;
+        await using var c = Open();
+        int expected = 0;
+        try
+        {
+            expected = Line() + 1;
+            ArgumentNullException.ThrowIfNull((object?)null);
+        }
+        catch (ArgumentNullException error) { c.CaptureError(error); }
+
+        await Next();
+        var frames = Events().Single().GetProperty("props").GetProperty("$frames").EnumerateArray().ToArray();
+        var app = frames.First(f => f.GetProperty("in_app").GetBoolean());
+        Assert.EndsWith("DeliveryTests.cs", app.GetProperty("file").GetString());
+        Assert.Equal(expected, app.GetProperty("line").GetInt32());
+        Assert.Equal(12, app.GetProperty("column").GetInt32());
+        Assert.Contains(frames, f => !f.TryGetProperty("file", out _) && !f.TryGetProperty("column", out _));
+        foreach (var frame in frames)
+        {
+            if (frame.TryGetProperty("file", out var file)) Assert.False(string.IsNullOrEmpty(file.GetString()));
+            if (frame.TryGetProperty("line", out var line)) Assert.True(line.GetInt32() > 0);
+        }
+    }
+
+    [Fact]
+    public async Task UnhandledSkipsOnlyCancellationsAndContainsHookFailures()
+    {
+        await using (var c = Open())
+        {
+            var cancelled = new OperationCanceledException();
+            var task = new TaskCanceledException();
+            c.CaptureUnhandled(cancelled, true);
+            c.CaptureUnhandled(task, false);
+            c.CaptureUnhandled(new AggregateException(cancelled, new AggregateException(task)), true);
+            c.CaptureUnhandled(new AggregateException(task, new InvalidOperationException()), false);
+            await c.FlushAsync();
+        }
+        Assert.Empty(warnings);
+        Assert.Equal("AggregateException", Assert.Single(Events()).GetProperty("props").GetProperty("$error_type").GetString());
+
+        options.BeforeSend = _ => throw new InvalidOperationException();
+        await using var client = Open();
+        client.CaptureUnhandled(new Exception(), true);
+        Assert.Contains("duckpanel: cannot capture error", warnings);
+    }
+
+    [Fact]
     public async Task ManualReportIncludesStackTrailAndContext()
     {
         options.Release = "1+2";

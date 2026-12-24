@@ -26,6 +26,16 @@ public sealed partial class DuckpanelClient
             else Report(error.GetType().Name, error.Message, ExceptionFrames(error), true, context);
         });
 
+    internal void CaptureUnhandled(Exception error, bool fatal) =>
+        Capture(() =>
+        {
+            if (error is OperationCanceledException ||
+                error is AggregateException aggregate &&
+                aggregate.Flatten().InnerExceptions.All(e => e is OperationCanceledException)) return;
+
+            Report(error.GetType().Name, error.Message, ExceptionFrames(error), false, null, fatal);
+        });
+
     internal void CaptureLog(string type, string message, JsonArray frames, bool handled) =>
         Capture(() => Report(type, message, frames, handled, null));
 
@@ -53,20 +63,27 @@ public sealed partial class DuckpanelClient
             var method = frame.GetMethod();
             var type = method?.DeclaringType;
             var ns = type?.Namespace ?? "";
-            frames.Add(new JsonObject
+            var fields = new JsonObject
             {
                 ["function"] = Cut(method == null ? "unknown" : type?.FullName + "." + method.Name),
-                ["file"] = Cut(frame.GetFileName() ?? ""),
-                ["line"] = frame.GetFileLineNumber(),
-                ["column"] = Math.Max(0, frame.GetFileColumnNumber() - 1),
                 ["in_app"] = ns != "System" && !ns.StartsWith("System.", StringComparison.Ordinal)
                     && type?.Assembly != typeof(DuckpanelClient).Assembly
-            });
+            };
+            var file = frame.GetFileName();
+            if (!string.IsNullOrEmpty(file))
+            {
+                fields["file"] = Cut(file!);
+                int line = frame.GetFileLineNumber();
+                int column = frame.GetFileColumnNumber();
+                if (line > 0) fields["line"] = line;
+                if (column > 0) fields["column"] = column - 1;
+            }
+            frames.Add(fields);
         }
         return frames;
     }
 
-    private void Report(string type, string message, JsonArray frames, bool handled, object? context)
+    private void Report(string type, string message, JsonArray frames, bool handled, object? context, bool fatal = false)
     {
         var crumbs = new JsonArray();
         foreach (var item in trail)
@@ -81,7 +98,8 @@ public sealed partial class DuckpanelClient
             ["$error_type"] = Cut(type),
             ["$error_message"] = Cut(message, 8192),
             ["$handled"] = handled,
-            ["$fatal"] = false,
+            ["$fatal"] = fatal,
+            ["$mechanism"] = "exception",
             ["$frames"] = frames,
             ["$trail"] = crumbs,
             ["$environment"] = Cut(environment),
