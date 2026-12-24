@@ -3,8 +3,46 @@ using System.Collections.Generic;
 
 namespace Duckpanel;
 
+public sealed class PerformanceOptions
+{
+    public bool AppStart { get; set; } = true;
+    public bool ScreenLoad { get; set; } = true;
+    public bool Hangs { get; set; } = true;
+    public bool Frames { get; set; } = true;
+    public bool Network { get; set; } = true;
+
+    internal PerformanceOptions Copy() => (PerformanceOptions)MemberwiseClone();
+}
+
+internal enum PerformanceKind { AppStart, ScreenLoad, Hangs, Frames, Network }
+
 public sealed partial class DuckpanelClient
 {
+    private readonly PerformanceOptions performance;
+    private readonly double sampleRate;
+    private bool sampled;
+
+    private double ValidateRate(double rate)
+    {
+        if (!double.IsFinite(rate))
+        {
+            Warn("duckpanel: performance_sample_rate must be finite, using 1");
+            return 1;
+        }
+        if (rate < 0 || rate > 1) Warn("duckpanel: performance_sample_rate clamped to 0..1");
+        return Math.Clamp(rate, 0, 1);
+    }
+
+    internal bool Measures(PerformanceKind kind) => ready.Task.IsCompleted && !optedOut && kind switch
+    {
+        PerformanceKind.AppStart => performance.AppStart,
+        PerformanceKind.ScreenLoad => sampled && performance.ScreenLoad,
+        PerformanceKind.Hangs => performance.Hangs,
+        PerformanceKind.Frames => sampled && performance.Frames,
+        PerformanceKind.Network => sampled && performance.Network,
+        _ => false
+    };
+
     private readonly Func<double> monotonicClock;
     private readonly Dictionary<string, double> timers = new();
 

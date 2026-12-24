@@ -19,6 +19,8 @@ public sealed class DuckpanelOptions
     public bool OptOutByDefault { get; set; }
     public string? AppVersion { get; set; }
     public bool CaptureConsole { get; set; }
+    public PerformanceOptions Performance { get; set; } = new();
+    public double PerformanceSampleRate { get; set; } = 1;
     public bool CaptureErrors { get; set; } = true;
     /// <summary>Edit an error report or return null to discard it. Values may be string,
     /// long, double, bool, null, IDictionary&lt;string, object?&gt; or IList&lt;object?&gt;.
@@ -130,6 +132,8 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
         automatic = AutomaticProperties(options);
         release = options.Release;
         ConsoleEnabled = options.CaptureConsole;
+        performance = options.Performance?.Copy() ?? new();
+        sampleRate = ValidateRate(options.PerformanceSampleRate);
         captureErrors = options.CaptureErrors;
         beforeSend = options.BeforeSend;
         environment = options.Environment;
@@ -226,6 +230,8 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
     {
         owner = Thread.CurrentThread;
         state = storage.Load(limit);
+        state.Sample ??= new Random().NextDouble();
+        sampled = state.Sample < sampleRate;
         state.AnonymousId ??= state.DistinctId;
         optedOut = state.OptedOut ?? optedOut;
         if (optedOut) ClearPending();

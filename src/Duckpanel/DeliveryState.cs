@@ -21,6 +21,7 @@ internal sealed class DeliveryState
     private volatile string distinctId = Guid.NewGuid().ToString();
     public string DistinctId { get => distinctId; set => distinctId = value; }
     public string? AnonymousId { get; set; }
+    public double? Sample { get; set; }
     public bool? OptedOut { get; set; }
     public Dictionary<string, object?> Super { get; set; } = new();
     public Queue<JsonValue> Pending { get; set; } = new();
@@ -81,6 +82,7 @@ internal sealed class Storage
             journal_seq = map.TryGetValue("journal_seq", out var seq) ? (long)seq! : 0,
             DistinctId = (string)map["DistinctId"]!,
             AnonymousId = (string?)map["AnonymousId"],
+            Sample = map.TryGetValue("Sample", out var draw) && draw is double or long ? Convert.ToDouble(draw) : null,
             OptedOut = (bool?)map["OptedOut"],
             Super = (Dictionary<string, object?>)map["Super"]!,
             Dropped = checked((int)(long)map["Dropped"]!)
