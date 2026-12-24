@@ -23,7 +23,7 @@ public sealed partial class DuckpanelClient
         Capture(() =>
         {
             if (error == null) Warn("duckpanel: missing exception");
-            else Report(error.GetType().Name, error.Message, ExceptionFrames(error), true, context);
+            else Report(error.GetType().Name, error.Message, ExceptionFrames(error, out var modules), true, context, modules: modules);
         });
 
     internal void CaptureUnhandled(Exception error, bool fatal) =>
@@ -33,7 +33,7 @@ public sealed partial class DuckpanelClient
                 error is AggregateException aggregate &&
                 aggregate.Flatten().InnerExceptions.All(e => e is OperationCanceledException)) return;
 
-            Report(error.GetType().Name, error.Message, ExceptionFrames(error), false, null, fatal);
+            Report(error.GetType().Name, error.Message, ExceptionFrames(error, out var modules), false, null, fatal, modules);
         });
 
     internal void CaptureLog(string type, string message, JsonArray frames, bool handled) =>
@@ -55,8 +55,10 @@ public sealed partial class DuckpanelClient
         });
     }
 
-    private static JsonArray ExceptionFrames(Exception error)
+    private static JsonArray ExceptionFrames(Exception error, out JsonArray modules)
     {
+        modules = new JsonArray();
+        var indices = new Dictionary<System.Reflection.Module, int>();
         var frames = new JsonArray();
         foreach (var frame in new StackTrace(error, true).GetFrames().Take(100))
         {
@@ -78,12 +80,32 @@ public sealed partial class DuckpanelClient
                 if (line > 0) fields["line"] = line;
                 if (column > 0) fields["column"] = column - 1;
             }
+            else if (method != null && frame.GetILOffset() is int il && il >= 0)
+            {
+                try
+                {
+                    int token = method.MetadataToken;
+                    var module = method.Module;
+                    if (!indices.TryGetValue(module, out int index))
+                    {
+                        index = modules.Count;
+                        modules.Add(ModuleInfo.GetValue(module, DescribeModule));
+                        indices.Add(module, index);
+                    }
+                    fields["kind"] = "dotnet";
+                    fields["module"] = (long)index;
+                    fields["token"] = token;
+                    fields["il"] = il;
+                }
+                catch (InvalidOperationException) { } // Dynamic methods can lack metadata tokens.
+                catch (NotSupportedException) { }
+            }
             frames.Add(fields);
         }
         return frames;
     }
 
-    private void Report(string type, string message, JsonArray frames, bool handled, object? context, bool fatal = false)
+    private void Report(string type, string message, JsonArray frames, bool handled, object? context, bool fatal = false, JsonArray? modules = null)
     {
         var crumbs = new JsonArray();
         foreach (var item in trail)
@@ -105,6 +127,7 @@ public sealed partial class DuckpanelClient
             ["$environment"] = Cut(environment),
             ["$repeats"] = 0
         };
+        if (modules != null) report["$modules"] = modules;
         if (!string.IsNullOrEmpty(release)) report["$release"] = Cut(release!);
         if (context != null && Properties(context) is JsonValue data)
             report["$context"] = Json.Read(data.GetRawText());
@@ -197,6 +220,7 @@ public sealed partial class DuckpanelClient
                 report[field] = Cut(value, field == "$error_message" ? 8192 : 1024);
         var frames = ArrayField(report, "$frames");
         while (frames.Count > 100) frames.RemoveAt(frames.Count - 1);
+        NormalizeModules(report);
         foreach (var frame in frames.OfType<JsonObject>())
             foreach (var field in new[] { "function", "file" })
                 if (frame.GetValueOrDefault(field) is string value) frame[field] = Cut(value);
@@ -221,7 +245,13 @@ public sealed partial class DuckpanelClient
             {
                 int index = list == crumbs ? 0 : list.Count - 1;
                 size -= Size(list[index]!) + (list.Count > 1 ? 1 : 0);
+                bool prune = list == frames && list[index] is JsonObject frame && frame.ContainsKey("module");
                 list.RemoveAt(index);
+                if (prune)
+                {
+                    NormalizeModules(report);
+                    size = Size(report);
+                }
             }
         if (size > Budget) report.Remove("$context");
     }

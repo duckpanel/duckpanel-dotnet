@@ -19,8 +19,12 @@
 
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../NoPdbProbe/NoPdbProbe.csproj" />
     <ProjectReference Include="../JournalChild/JournalChild.csproj" />
     <ProjectReference Include="..\..\src\Duckpanel\Duckpanel.csproj" />
   </ItemGroup>
 
+  <Target Name="RemoveProbeSymbols" AfterTargets="Build">
+    <Delete Files="$(TargetDir)NoPdbProbe.pdb" />
+  </Target>
 </Project>

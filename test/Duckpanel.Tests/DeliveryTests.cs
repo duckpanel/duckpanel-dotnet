@@ -1,6 +1,8 @@
 using System.IO.Compression;
 using System.Collections.Concurrent;
 using System.Net;
+using System.Reflection.PortableExecutable;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -504,6 +506,64 @@ public sealed class DeliveryTests : IAsyncLifetime
         });
         Assert.Equal(new[] { true, true, false, false }, reports.Select(p => p.GetProperty("$handled").GetBoolean()));
         Assert.Equal(new[] { false, false, true, false }, reports.Select(p => p.GetProperty("$fatal").GetBoolean()));
+    }
+
+    [Theory]
+    [InlineData("original")]
+    [InlineData("subset")]
+    [InlineData("none")]
+    [InlineData("trim")]
+    public async Task ProbeFrames(string edit)
+    {
+        if (edit != "original") options.BeforeSend = report =>
+        {
+            var frames = (List<object?>)report["$frames"]!;
+            if (edit == "none") frames.Clear();
+            if (edit == "subset") frames.RemoveAll(f =>
+                ((string)((Dictionary<string, object?>)f!)["function"]!).StartsWith("System."));
+            if (edit == "trim")
+                frames.InsertRange(1, Enumerable.Range(0, 70).Select(_ =>
+                    new Dictionary<string, object?> { ["function"] = new string('x', 1024) }));
+            return report;
+        };
+        await using var c = Open();
+        try { Probe.Call(edit is "subset" or "trim"); }
+        catch (Exception error) { c.CaptureError(error); }
+        await Next();
+        var props = Events().Single().GetProperty("props");
+        var replay = Wire.Event("$error", 1, "id", props);
+        using var doc = JsonDocument.Parse(Json.Write(replay));
+        var report = doc.RootElement.GetProperty("props");
+        if (edit == "none")
+        {
+            Assert.False(report.TryGetProperty("$modules", out _));
+            return;
+        }
+        var module = Assert.Single(report.GetProperty("$modules").EnumerateArray());
+        var frames = report.GetProperty("$frames");
+        var frame = frames[0];
+        Assert.Equal("dotnet", frame.GetProperty("kind").GetString());
+        Assert.Equal(0, frame.GetProperty("module").GetInt32());
+        if (edit == "trim")
+        {
+            Assert.Equal(typeof(object).Module.Name, module.GetProperty("name").GetString());
+            return;
+        }
+        Assert.Equal("Probe.Throw", frame.GetProperty("function").GetString());
+        Assert.True(frame.GetProperty("in_app").GetBoolean());
+        Assert.Equal(typeof(Probe).GetMethod("Throw")!.MetadataToken, frame.GetProperty("token").GetInt32());
+        Assert.True(frame.GetProperty("il").GetInt32() >= 0);
+        foreach (var key in new[] { "file", "line", "column" }) Assert.False(frame.TryGetProperty(key, out _));
+        Assert.Equal("dotnet", frames[1].GetProperty("kind").GetString());
+        Assert.Equal(0, frames[1].GetProperty("module").GetInt32());
+        Assert.Equal(typeof(Probe).GetMethod("Call")!.MetadataToken, frames[1].GetProperty("token").GetInt32());
+        Assert.EndsWith("DeliveryTests.cs", frames[2].GetProperty("file").GetString());
+        Assert.False(frames[2].TryGetProperty("kind", out _));
+        Assert.Equal("NoPdbProbe.dll", module.GetProperty("name").GetString());
+        Assert.Equal(RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant(), module.GetProperty("arch").GetString());
+        using var pe = new PEReader(File.OpenRead(typeof(Probe).Assembly.Location));
+        var entry = pe.ReadDebugDirectory().Single(e => e.Type == DebugDirectoryEntryType.CodeView);
+        Assert.Equal($"{pe.ReadCodeViewDebugDirectoryData(entry).Guid:D}-{entry.Stamp:x8}", module.GetProperty("debug_id").GetString());
     }
 
     [Fact]
