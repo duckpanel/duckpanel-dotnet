@@ -182,6 +182,8 @@ public sealed partial class DuckpanelClient
     private void ClearNative()
     {
         hang = null;
+        markFatal = false;
+        if (processId != null) DeleteNative("crash-mark");
         DeleteNative("native.prev");
         DeleteNative("hang.json");
         DeleteNative("hang.json.tmp");
@@ -207,6 +209,7 @@ public sealed partial class DuckpanelClient
     internal void RecoverNative() => Persist(() =>
     {
         awaitingRecovery = false;
+        var previous = processId is int pid ? StartRun(pid) : null;
         if (optedOut || !captureErrors)
         {
             ClearNative();
@@ -216,12 +219,16 @@ public sealed partial class DuckpanelClient
         capturing = true;
         try
         {
-            if (ReadNative("native.prev") is string record && NativeStack.Parse(record) is { Signal: not null, Void: false } crash)
+            var crash = ReadNative("native.prev") is string record ? NativeStack.Parse(record) : null;
+            var exit = previous is { } run ? ReadExit(run.Pid, run.Start) : null;
+            // Resolve CRASH_NATIVE tombstones here before falling back to our signal.
+            if (crash is { Signal: not null, Void: false })
             {
                 Report(crash.Signal, crash.Message!, crash.Frames, false, null, true, crash.Modules, "signal",
                     crash.Time, crash.Context == null ? null : (JsonObject?)Json.Read(crash.Context));
             }
-            else if (ReadNative("hang.json") is string saved) RecoverHang(saved);
+            else if (previous is { } last && ReadNative("crash-mark") == last.Pid.ToString(CultureInfo.InvariantCulture)) return;
+            else if (!ReportExit(exit) && ReadNative("hang.json") is string saved) RecoverHang(saved);
         }
         finally
         {

@@ -33,6 +33,8 @@ public sealed class DuckpanelOptions
     public double HangThresholdMs { get; set; } = 500;
     /// <summary>Milliseconds before a main-thread hang becomes an error. Nonpositive disables hang errors.</summary>
     public double HangErrorMs { get; set; } = 2000;
+    internal int? ProcessId { get; set; }
+    internal Func<int, long, ExitRecord?>? ExitRecord { get; set; }
     internal Action<DuckpanelClient, bool>? NativeConsent { get; set; }
     internal Action? NativeClose { get; set; }
     internal Action<byte[]>? CrashContext { get; set; }
@@ -173,6 +175,8 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
         sampleRate = ValidateRate(options.PerformanceSampleRate);
         HangThreshold = ValidateHangThreshold(options.HangThresholdMs);
         captureErrors = options.CaptureErrors;
+        processId = options.ProcessId;
+        exitRecord = options.ExitRecord;
         nativeConsent = options.NativeConsent;
         nativeClose = options.NativeClose;
         crashContext = options.CrashContext;
@@ -315,6 +319,8 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
                 {
                     if (clearPrevious) DeleteNative("native.prev");
                     if (clearHang && hang == null) DeleteNative("hang.json");
+                    if (clearPrevious && processId != null) DeleteNative("crash-mark");
+                    if (markFatal) MarkFatal();
                     clearPrevious = clearHang = false;
                 }
                 snapshotDeadline = long.MaxValue;

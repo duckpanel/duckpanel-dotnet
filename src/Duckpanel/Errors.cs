@@ -119,7 +119,8 @@ public sealed partial class DuckpanelClient
     }
 
     private void Report(string type, string message, JsonArray frames, bool handled, object? context,
-        bool fatal = false, JsonArray? modules = null, string mechanism = "exception", long? eventTime = null, JsonObject? previous = null)
+        bool fatal = false, JsonArray? modules = null, string mechanism = "exception", long? eventTime = null, JsonObject? previous = null,
+        bool probable = false)
     {
         var report = new JsonObject
         {
@@ -133,6 +134,7 @@ public sealed partial class DuckpanelClient
             ["$environment"] = Cut(environment),
             ["$repeats"] = 0
         };
+        if (probable) report["$probable"] = true;
         if (modules != null) report["$modules"] = modules;
         if (screenName != null) report["$screen_name"] = screenName;
         if (!string.IsNullOrEmpty(release)) report["$release"] = Cut(release!);
@@ -170,6 +172,7 @@ public sealed partial class DuckpanelClient
         session = nextSession;
         lastEvent = now;
         SubmitReport(Wire.Event("$error", eventTime ?? time, state.DistinctId, props, lifetime?.EventDays(now)));
+        if (fatal && mechanism == "exception" && processId != null) markFatal = true;
     }
 
     private static string Cut(string text, int max = 1024)

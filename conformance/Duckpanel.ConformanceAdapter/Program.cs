@@ -4,7 +4,7 @@ using System.Text.Json;
 using Duckpanel;
 
 bool native = Native.Available();
-var capabilities = new List<string> { "device_info", "app_version", "dev_environment", "storage", "sync_storage", "gzip", "exceptions", "instances", "await_flush", "network", "app_start", "screen_load", "hangs", "frames", "screenshot", "logs" };
+var capabilities = new List<string> { "device_info", "app_version", "dev_environment", "storage", "sync_storage", "gzip", "exceptions", "instances", "await_flush", "network", "app_start", "screen_load", "hangs", "exit_reasons", "frames", "screenshot", "logs" };
 if (native) capabilities.AddRange(["native_frames", "hang_errors"]);
 
 Console.WriteLine(JsonSerializer.Serialize(new
@@ -59,6 +59,22 @@ static bool TestAttachment(AttachmentInfo info)
         count = info.Lines!.Count
     })];
     return true;
+}
+
+string ExitPath() => Path.Combine(Environment.GetEnvironmentVariable("DUCKPANEL_CONFORMANCE_STATE_DIR")!, "adapter-exit");
+
+ExitRecord? LastExit(int pid, long start)
+{
+    var path = ExitPath();
+    if (!File.Exists(path)) return null;
+    var reason = File.ReadAllText(path);
+    return new ExitRecord
+    {
+        Reason = reason switch { "anr" => 6, "oom" or "oom_probable" => 3, "exit" => 4, _ => 0 },
+        Importance = 100,
+        Probable = reason == "oom_probable",
+        Time = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+    };
 }
 
 DuckpanelOptions Options(JsonElement input)
@@ -141,8 +157,12 @@ async Task<object?> Execute(string cmd, JsonElement input)
             }, Warn);
         case "init":
             var options = Options(input.GetProperty("options"));
-            if (native && DuckpanelClient.GetDefault(_ => { }) == null)
-                Native.Configure(options);
+            if (DuckpanelClient.GetDefault(_ => { }) == null)
+            {
+                options.ProcessId = Environment.ProcessId;
+                options.ExitRecord = LastExit;
+                if (native) Native.Configure(options);
+            }
             DuckpanelClient? initialized = null;
             try
             {
@@ -150,10 +170,15 @@ async Task<object?> Execute(string cmd, JsonElement input)
             }
             finally
             {
-                if (native && options.NativeSampler != null)
+                if (options.ProcessId != null)
                 {
-                    if (initialized == null) Native.dp_uninstall();
-                    else initialized.RecoverNative();
+                    if (initialized != null)
+                    {
+                        initialized.RecoverNative();
+                        // Expire the simulated record even when consent prevented a read.
+                        if (options.StorageDirectory != null) File.Delete(ExitPath());
+                    }
+                    else if (options.NativeSampler != null) Native.dp_uninstall();
                 }
             }
             return null;
@@ -197,6 +222,9 @@ async Task<object?> Execute(string cmd, JsonElement input)
             foreach (var duration in input.GetProperty("durations_ms").EnumerateArray())
                 client.RecordFrame(duration.GetDouble());
             await client.CheckDueAsync();
+            break;
+        case "last_exit":
+            File.WriteAllText(ExitPath(), Text("reason"));
             break;
         case "perf_hang":
             var ms = input.GetProperty("duration_ms").GetDouble();

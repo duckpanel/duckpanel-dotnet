@@ -1,0 +1,164 @@
+using System.Text;
+
+namespace Duckpanel.Tests;
+
+public sealed partial class DeliveryTests
+{
+    private string RunFile => Path.Combine(directory.FullName, "run.json");
+    private string Mark => Path.Combine(directory.FullName, "crash-mark");
+
+    private async Task LaunchExit(int? pid)
+    {
+        options.ProcessId = pid;
+        await using var client = Open();
+        client.RecoverNative();
+        await client.FlushAsync();
+    }
+
+    [Theory]
+    [InlineData(3, 200, "OutOfMemory", "oom")]
+    [InlineData(3, 100, "OutOfMemory", "oom", true)]
+    [InlineData(3, 201, null, null)]
+    [InlineData(4, 0, "CRASH", "exit")]
+    [InlineData(5, 0, "CRASH_NATIVE", "exit")]
+    [InlineData(6, 0, "ANR", "anr")]
+    [InlineData(7, 0, "INITIALIZATION_FAILURE", "exit")]
+    [InlineData(9, 0, "EXCESSIVE_RESOURCE_USAGE", "exit")]
+    [InlineData(10, 0, null, null)]
+    public async Task ExitRecordTable(int reason, int importance, string? type, string? mechanism, bool probable = false)
+    {
+        File.WriteAllText(RunFile, "broken");
+        var calls = new List<(int, long)>();
+        int seen = 0;
+        options.BeforeSend = p => { seen++; return p; };
+        options.UtcNow = () => DateTimeOffset.FromUnixTimeMilliseconds(1000);
+        options.ExitRecord = (pid, start) =>
+        {
+            calls.Add((pid, start));
+            return pid == 12 ? new ExitRecord
+            {
+                Reason = reason,
+                Time = 1100,
+                Importance = importance,
+                Probable = probable,
+                Description = probable ? "deduced" : null
+            } : null;
+        };
+        await LaunchExit(12);
+        options.UtcNow = () => DateTimeOffset.FromUnixTimeMilliseconds(1200);
+        await LaunchExit(13);
+        await LaunchExit(14);
+        Assert.Equal(new[] { (12, 1000L), (13, 1200L) }, calls);
+        Assert.Equal(14, Parse(File.ReadAllText(RunFile)).GetProperty("pid").GetInt32());
+        Assert.Equal(type == null ? 0 : 1, seen);
+        if (type == null) { Assert.Empty(Events()); return; }
+        var item = Assert.Single(Events());
+        Assert.Equal(1100, item.GetProperty("time").GetInt64());
+        var p = Props(item);
+        Assert.Equal(type, p.GetProperty("$error_type").GetString());
+        Assert.Equal(mechanism, p.GetProperty("$mechanism").GetString());
+        Assert.Equal(probable ? "deduced" : reason == 3 ? "LOW_MEMORY" : type, p.GetProperty("$error_message").GetString());
+        Assert.True(p.GetProperty("$fatal").GetBoolean());
+        Assert.False(p.GetProperty("$handled").GetBoolean());
+        Assert.False(p.TryGetProperty("$attachments", out _));
+        Assert.Equal(probable, p.TryGetProperty("$probable", out var flag));
+        if (probable) Assert.True(flag.GetBoolean());
+    }
+
+    [Fact]
+    public void ExitRecordSelection()
+    {
+        Assert.True(ExitRecord.Matches(3, 100, "app", 3, 100, "app"));
+        Assert.False(ExitRecord.Matches(3, 100, "app", 4, 100, "app"));
+        Assert.False(ExitRecord.Matches(3, 100, "app", 3, 99, "app"));
+        Assert.False(ExitRecord.Matches(3, 100, "app", 3, 100, "app:other"));
+    }
+
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(101, 100)]
+    [InlineData(0, 0)]
+    [InlineData(-1, 0)]
+    [InlineData(-2, 0)]
+    [InlineData(-3, 1)]
+    public async Task ExitRecordTrace(int count, int expected)
+    {
+        await LaunchExit(1);
+        const string line = "  at pkg.Class.method(File.java:12)\n";
+        var trace = Encoding.UTF8.GetBytes("\"worker\"\n" + line + "\"main\" prio=5\n" +
+            string.Concat(Enumerable.Repeat(line, count < 0 ? 1 : count)) + "\"other\"\n" + line);
+        if (count == -1) trace = [255];
+        if (count == -2) Array.Resize(ref trace, 512 * 1024 + 1);
+        if (count == -3) Array.Resize(ref trace, 512 * 1024);
+        options.ExitRecord = (_, start) => new ExitRecord { Reason = 6, Time = start, Trace = trace };
+        await LaunchExit(2);
+        var frames = Props(Assert.Single(Events())).GetProperty("$frames");
+        Assert.Equal(expected, frames.GetArrayLength());
+        if (expected == 0) return;
+        Assert.Equal("text", frames[0].GetProperty("kind").GetString());
+        Assert.Equal("pkg.Class.method", frames[0].GetProperty("function").GetString());
+        Assert.Equal("File.java", frames[0].GetProperty("file").GetString());
+        Assert.Equal(12, frames[0].GetProperty("line").GetInt32());
+    }
+
+    [Theory]
+    [InlineData("native", "signal")]
+    [InlineData("fatal", "exception")]
+    [InlineData("hang", "exit")]
+    [InlineData("bad-mark", "exit")]
+    public async Task ExitRecordPrecedence(string source, string mechanism)
+    {
+        options.ProcessId = 7;
+        options.NativeSampler = () => Header + Stack;
+        await using (var client = Open())
+        {
+            client.RecoverNative();
+            if (source == "hang")
+            {
+                SaveHang(client);
+                Assert.True(File.Exists(Saved));
+            }
+            if (source == "fatal")
+            {
+                client.CaptureUnhandled(new Exception(), true);
+                Assert.Equal("7", File.ReadAllText(Mark));
+            }
+        }
+        if (source == "native") File.WriteAllText(Previous, Crash + Stack);
+        if (source == "bad-mark") File.WriteAllText(Mark, "bad");
+        options.ExitRecord = (_, start) => new ExitRecord { Reason = 5, Time = start };
+        await LaunchExit(8);
+        Assert.Equal(mechanism, Props(Assert.Single(Events())).GetProperty("$mechanism").GetString());
+        Assert.False(File.Exists(Mark) || File.Exists(Saved) || File.Exists(Previous));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExitRecordDisabled(bool consent)
+    {
+        await LaunchExit(1);
+        foreach (var path in new[] { Mark, Previous, Saved }) File.WriteAllText(path, "1");
+        options.CaptureErrors = !consent;
+        options.OptOutByDefault = !consent;
+        int calls = 0;
+        options.ExitRecord = (_, _) => { calls++; return null; };
+        await LaunchExit(2);
+        Assert.Equal(0, calls);
+        Assert.False(File.Exists(Mark) || File.Exists(Saved) || File.Exists(Previous));
+    }
+
+    [Fact]
+    public async Task ExitRecordWithoutPid()
+    {
+        await LaunchExit(1);
+        var run = File.ReadAllText(RunFile);
+        int calls = 0;
+        options.ExitRecord = (_, _) => { calls++; return null; };
+        File.WriteAllText(Previous, Crash + Stack);
+        await LaunchExit(null);
+        Assert.Equal(0, calls);
+        Assert.Equal(run, File.ReadAllText(RunFile));
+        Assert.Equal("signal", Props(Assert.Single(Events())).GetProperty("$mechanism").GetString());
+    }
+}
