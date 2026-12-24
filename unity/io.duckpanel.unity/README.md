@@ -218,8 +218,9 @@ Set `DUCKPANEL_UPLOAD_TOKEN` in the Unity build environment.
 After a macOS player build, the Editor uploads the DWARF files from
 dSYM bundles in the build and backup folders. It also uploads
 `UnityPlayer.dSYM` only when its UUID matches the player.
-That upload is about 400 MB for arm64 Mono. The fingerprint check
-lets you send it once per Unity version. IL2CPP is untested.
+Allow about 400 MB per player variant (Mono or IL2CPP, architecture,
+development build), sent once each. IL2CPP builds add `GameAssembly.dSYM`,
+about 370 MB per build.
 
 `DUCKPANEL_URL` defaults to `https://ingest.duckpanel.io`.
 Without a token, the build skips uploads. Set `DUCKPANEL_UPLOAD_SYMBOLS=false`

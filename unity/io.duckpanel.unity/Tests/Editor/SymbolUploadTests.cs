@@ -231,6 +231,57 @@ namespace Duckpanel.Unity.Tests
             StringAssert.Contains("2 GiB", warnings.Single());
         }
 
+        private static void Thin(string source, string arch, string destination)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(destination));
+            using var process = Process.Start(new ProcessStartInfo("xcrun",
+                $"lipo \"{source}\" -thin {arch} -output \"{destination}\"") { UseShellExecute = false });
+            process.WaitForExit();
+            Assert.AreEqual(0, process.ExitCode);
+        }
+
+        [Test]
+        public void SmallestMatchingVariation()
+        {
+            File.Delete(dwarf);
+            string universal = MakeSymbols("UnityPlayer", Path.Combine(root, "Variations", "universal"));
+            string thin = universal.Replace("/universal/", "/arm64/");
+            Thin(universal, "arm64", thin);
+            Thin(Path.Combine(root, "UnityPlayer"), "arm64", Path.Combine(app, "player"));
+            Assert.Less(new FileInfo(thin).Length, new FileInfo(universal).Length);
+
+            Upload();
+
+            Assert.AreEqual(1, puts);
+            CollectionAssert.AreEqual(File.ReadAllBytes(thin), body);
+        }
+
+        [Test]
+        public void DistinctMatchingVariations()
+        {
+            File.Delete(dwarf);
+            string universal = MakeSymbols("UnityPlayer", Path.Combine(root, "fixture"));
+            foreach (string arch in new[] { "arm64", "x86_64" })
+                Thin(universal, arch, universal.Replace("/fixture/", "/Variations/" + arch + "/"));
+            File.Copy(Path.Combine(root, "UnityPlayer"), Path.Combine(app, "player"));
+
+            Upload();
+
+            Assert.AreEqual(2, puts);
+        }
+
+        [Test]
+        public void NonMatchingVariation()
+        {
+            File.Delete(dwarf);
+            MakeSymbols("UnityPlayer", Path.Combine(root, "Variations", "mono"));
+            File.Copy(Path.Combine(root, "Game"), Path.Combine(app, "player"));
+
+            Upload();
+
+            Assert.Zero(calls);
+        }
+
         [Test]
         public void Variation()
         {

@@ -208,15 +208,26 @@ namespace Duckpanel.Unity.Editor
             var ids = new HashSet<Guid>();
             foreach (string binary in Directory.EnumerateFiles(app, "*", SearchOption.AllDirectories))
                 MachO(binary, ids);
+            var smallest = new Dictionary<Guid, FileInfo>();
             foreach (string variation in Directory.EnumerateDirectories(variations))
             {
                 foreach (string file in Dwarf(Path.Combine(variation, "UnityPlayer.dSYM")))
                 {
                     var candidate = new HashSet<Guid>();
                     MachO(file, candidate);
-                    if (ids.Overlaps(candidate)) yield return file;
+                    var info = new FileInfo(file);
+                    foreach (Guid id in candidate)
+                    {
+                        if (!ids.Contains(id)) continue;
+                        if (!smallest.TryGetValue(id, out var current) || info.Length < current.Length)
+                            smallest[id] = info;
+                    }
                 }
             }
+            // A universal file can win for multiple UUIDs.
+            var selected = new HashSet<string>();
+            foreach (var info in smallest.Values)
+                if (selected.Add(info.FullName)) yield return info.FullName;
         }
 
         private static IEnumerable<string> Dwarf(string bundle)
