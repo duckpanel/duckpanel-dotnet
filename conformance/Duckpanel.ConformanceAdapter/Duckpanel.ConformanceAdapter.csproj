@@ -2,6 +2,9 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Duckpanel\Duckpanel.csproj" />
+    <None Include="../../unity/io.duckpanel.unity/Plugins/macOS/libduckpanel.dylib"
+          Condition="Exists('../../unity/io.duckpanel.unity/Plugins/macOS/libduckpanel.dylib')"
+          Link="libduckpanel.dylib" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <PropertyGroup>

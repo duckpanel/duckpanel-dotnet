@@ -1,5 +1,11 @@
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using Duckpanel;
+
+bool native = Native.Available();
+var capabilities = new List<string> { "device_info", "app_version", "dev_environment", "storage", "sync_storage", "gzip", "exceptions", "instances", "await_flush", "network", "app_start", "screen_load", "hangs", "frames", "screenshot", "logs" };
+if (native) capabilities.AddRange(["native_frames", "hang_errors"]);
 
 Console.WriteLine(JsonSerializer.Serialize(new
 {
@@ -8,7 +14,7 @@ Console.WriteLine(JsonSerializer.Serialize(new
         sdk = Sdk.Name,
         version = Sdk.Version,
         contract = "1.3",
-        capabilities = new[] { "device_info", "app_version", "dev_environment", "storage", "sync_storage", "gzip", "exceptions", "instances", "await_flush", "network", "app_start", "screen_load", "hangs", "frames", "screenshot", "logs" },
+        capabilities,
         skips = new Dictionary<string, string>
         {
             ["C-PLAT-8"] = "Headless core has no shell lifecycle notifications.",
@@ -87,6 +93,10 @@ DuckpanelOptions Options(JsonElement input)
                     }
                 }
                 break;
+            case "hang_error_ms" when native:
+                options.HangErrorMs = property.Value.ValueKind == JsonValueKind.Number
+                    ? property.Value.GetDouble() : double.NaN;
+                break;
             case "hang_threshold_ms":
                 options.HangThresholdMs = property.Value.ValueKind == JsonValueKind.Number
                     ? property.Value.GetDouble() : double.NaN;
@@ -130,7 +140,22 @@ async Task<object?> Execute(string cmd, JsonElement input)
                 _ => endpoint
             }, Warn);
         case "init":
-            DuckpanelClient.Init(Text("key"), Options(input.GetProperty("options")));
+            var options = Options(input.GetProperty("options"));
+            if (native && DuckpanelClient.GetDefault(_ => { }) == null)
+                Native.Configure(options);
+            DuckpanelClient? initialized = null;
+            try
+            {
+                initialized = DuckpanelClient.Init(Text("key"), options);
+            }
+            finally
+            {
+                if (native && options.NativeSampler != null)
+                {
+                    if (initialized == null) Native.dp_uninstall();
+                    else initialized.RecoverNative();
+                }
+            }
             return null;
         case "endpoint_name": return DuckpanelClient.EndpointName(Text("url"));
         case "route_name": return DuckpanelClient.RouteName(Text("route"));
@@ -139,6 +164,7 @@ async Task<object?> Execute(string cmd, JsonElement input)
                 DateTimeOffset.FromUnixTimeMilliseconds(input.GetProperty("time_ms").GetInt64()));
         case "close":
             if (DuckpanelClient.GetDefault(_ => { }) is { } active) await active.DisposeAsync();
+            if (native) Native.dp_uninstall();
             return null;
     }
 
@@ -173,7 +199,12 @@ async Task<object?> Execute(string cmd, JsonElement input)
             await client.CheckDueAsync();
             break;
         case "perf_hang":
-            client.RecordHang(input.GetProperty("duration_ms").GetDouble());
+            var ms = input.GetProperty("duration_ms").GetDouble();
+            if (native && client.CanSample && ms >= client.HangErrorMs &&
+                !System.Diagnostics.Debugger.IsAttached && Native.SampleBlocked(client) is string record)
+                client.SaveHang(record);
+            if (!native || !input.TryGetProperty("recovers", out var recovers) || recovers.ValueKind != JsonValueKind.False)
+                client.RecordHang(ms);
             await client.CheckDueAsync();
             break;
         case "perf_calls":
@@ -218,6 +249,9 @@ async Task<object?> Execute(string cmd, JsonElement input)
             else
                 client.CaptureError(error, input.TryGetProperty("context", out var context) ? context : null);
             break;
+        case "crash" when native:
+            client.SaveAndFlush();
+            break;
         case "background":
         case "flush": await client.FlushAsync(); break;
         default: throw new ArgumentException("Unknown command " + cmd);
@@ -234,10 +268,81 @@ while (Console.ReadLine() is string line)
     {
         var value = await Execute(cmd, input);
         Console.WriteLine(JsonSerializer.Serialize(new { id, ok = true, value }));
+        if (cmd == "crash" && native)
+        {
+            Console.Out.Flush();
+            Native.strlen(IntPtr.Zero);
+        }
     }
     catch (Exception error)
     {
         Console.WriteLine(JsonSerializer.Serialize(new { id, ok = false, error = error.Message }));
     }
     if (cmd == "close") break;
+}
+
+static class Native
+{
+    private const string Library = "libduckpanel.dylib";
+
+    [DllImport(Library)] private static extern int dp_install(string path);
+    [DllImport(Library)] internal static extern void dp_uninstall();
+    [DllImport(Library)] private static extern void dp_set_context(byte[] context, int length);
+    [DllImport(Library)] private static extern void dp_set_main();
+    [DllImport(Library)] private static extern int dp_sample_main([Out] byte[] buffer, int capacity);
+    [DllImport("libc")] internal static extern nuint strlen(IntPtr value);
+
+    internal static bool Available()
+    {
+        try
+        {
+            if (!OperatingSystem.IsMacOS() ||
+                !NativeLibrary.TryLoad(Path.Combine(AppContext.BaseDirectory, Library), out var handle)) return false;
+            string[] exports = [nameof(dp_install), nameof(dp_uninstall), nameof(dp_set_context),
+                nameof(dp_set_main), nameof(dp_sample_main)];
+            return exports.All(name => NativeLibrary.TryGetExport(handle, name, out _));
+        }
+        catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return false;
+        }
+    }
+
+    internal static void Configure(DuckpanelOptions options)
+    {
+        options.NativeSampler = () =>
+        {
+            var buffer = new byte[65536];
+            int length = dp_sample_main(buffer, buffer.Length);
+            return length > 0 ? Encoding.UTF8.GetString(buffer, 0, length) : null;
+        };
+        if (options.StorageDirectory is not string directory) return;
+        Directory.CreateDirectory(directory);
+        var path = Path.Combine(directory, "native.crash");
+        if (new FileInfo(path) is { Exists: true, Length: > 0 })
+            File.Move(path, Path.Combine(directory, "native.prev"), true);
+        if (dp_install(path) == 1)
+            options.CrashContext = context => dp_set_context(context, context.Length);
+    }
+
+    internal static string? SampleBlocked(DuckpanelClient client)
+    {
+        using var blocked = new SemaphoreSlim(0);
+        var helper = new Thread(() =>
+        {
+            dp_set_main();
+            blocked.Wait();
+        });
+        helper.Start();
+        try
+        {
+            SpinWait.SpinUntil(() => helper.ThreadState.HasFlag(ThreadState.WaitSleepJoin));
+            return client.SampleMain();
+        }
+        finally
+        {
+            blocked.Release();
+            helper.Join();
+        }
+    }
 }
