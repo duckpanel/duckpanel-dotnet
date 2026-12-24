@@ -55,12 +55,23 @@ namespace Duckpanel.Unity.Tests
             File.Delete(path);
         }
 
+        [TestCase("OperationCanceledException")]
+        [TestCase("System.OperationCanceledException")]
+        [TestCase("TaskCanceledException")]
+        [TestCase("System.Threading.Tasks.TaskCanceledException")]
+        public void CancellationDoesNotReport(string type)
+        {
+            behaviour.LogHandler(type + ": canceled", "Player.Move ()", LogType.Exception);
+            Assert.IsFalse(File.Exists(path) && File.ReadAllText(path).Contains("$error"));
+        }
+
         [TestCase("Player.Move")]
         [TestCase("Board.Reset")]
         public void WorkerExceptionPersistsOneAppFirstReport(string site)
         {
             var stack = "Duckpanel.Unity.Log.Handle () (at Packages/sdk.cs:1)\n" +
-                site + " () (at Assets/Game.cs:42)\nGame.Tick () (at Assets/Game.cs:9)";
+                site + " () (at Assets/Player.cs:42)\nGame.Tick ()\n" +
+                "System.Run () (at <0x00000>:0)\nGame.Start () (at Assets/Game.cs:0)";
             Task.Run(() => behaviour.LogHandler("InvalidOperationException: bad: state", stack,
                 LogType.Exception)).GetAwaiter().GetResult();
 
@@ -73,9 +84,12 @@ namespace Duckpanel.Unity.Tests
             StringAssert.Contains("\"$error_message\":\"bad: state\"", saved);
             StringAssert.Contains("\"$handled\":false", saved);
             StringAssert.Contains("\"$fatal\":false", saved);
+            StringAssert.Contains("\"$mechanism\":\"exception\"", saved);
             StringAssert.Contains("\"$frames\":[{\"function\":\"" + site +
-                "\",\"file\":\"Assets/Game.cs\",\"line\":42,\"column\":0,\"in_app\":true}", saved);
-            StringAssert.Contains("\"Game.Tick\"", saved);
+                "\",\"file\":\"Assets/Player.cs\",\"line\":42,\"in_app\":true}," +
+                "{\"function\":\"Game.Tick\",\"in_app\":true}," +
+                "{\"function\":\"System.Run\",\"file\":\"<0x00000>\",\"in_app\":false}," +
+                "{\"function\":\"Game.Start\",\"file\":\"Assets/Game.cs\",\"in_app\":true}]", saved);
         }
 
         [Test]

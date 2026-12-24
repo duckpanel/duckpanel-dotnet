@@ -18,7 +18,11 @@ namespace Duckpanel.Unity
 
             condition ??= "";
             int separator = console ? -1 : condition.IndexOf(':');
-            string type = separator > 0 ? condition.Substring(0, separator).Trim() : kind.ToString();
+            string name = separator > 0 ? condition.Substring(0, separator).Trim() : condition.Trim();
+            if (!console && (name is "System.OperationCanceledException" or "OperationCanceledException"
+                or "System.Threading.Tasks.TaskCanceledException" or "TaskCanceledException"))
+                return;
+            string type = separator > 0 ? name : kind.ToString();
             string message = separator > 0 ? condition.Substring(separator + 1).TrimStart() : condition;
             client.CaptureLog(type, message, Frames(stack ?? ""), console);
         }
@@ -38,20 +42,17 @@ namespace Duckpanel.Unity
                     && !function.StartsWith("System.", StringComparison.Ordinal);
                 if (!app && frames.Count == 0) continue;
 
-                string file = "";
-                int line = 0;
+                var frame = new Dictionary<string, object> { ["function"] = function };
                 int at = text.LastIndexOf("(at ", StringComparison.Ordinal);
                 int colon = text.LastIndexOf(':');
                 if (at >= 0 && colon > at + 4 && text.EndsWith(")", StringComparison.Ordinal))
                 {
-                    file = text.Substring(at + 4, colon - at - 4);
-                    int.TryParse(text.Substring(colon + 1, text.Length - colon - 2), out line);
+                    frame["file"] = text.Substring(at + 4, colon - at - 4);
+                    if (int.TryParse(text.Substring(colon + 1, text.Length - colon - 2), out int line) && line > 0)
+                        frame["line"] = line;
                 }
-                frames.Add(new Dictionary<string, object>
-                {
-                    ["function"] = function, ["file"] = file, ["line"] = line,
-                    ["column"] = 0, ["in_app"] = app
-                });
+                frame["in_app"] = app;
+                frames.Add(frame);
                 if (frames.Count == 100) break;
             }
             return frames;
