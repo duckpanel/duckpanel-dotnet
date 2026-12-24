@@ -16,6 +16,8 @@ internal readonly struct JsonValue
 
 internal static class Json
 {
+    [ThreadStatic] internal static bool MissingGetters;
+
     private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
 
     internal static string Write(object? value)
@@ -119,6 +121,8 @@ internal static class Json
             foreach (var property in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
                 if (property.GetMethod?.IsPublic == true && property.GetIndexParameters().Length == 0)
                     Field(property.Name, property.GetValue(value));
+            if (first && type.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic).Length > 0)
+                MissingGetters = true;
             output.Append('}');
         }
     }

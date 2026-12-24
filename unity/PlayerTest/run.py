@@ -158,7 +158,10 @@ def check(case):
     if case == "deliver":
         assert status == 0, detail
         assert any(e["event"] == "deliver_check" and e["props"].get("n") == 1 for e in batch), detail + " missing deliver_check with n=1"
-        print("PASS deliver deliver_check n=1", detail)
+        print("PASS deliver_check n=1")
+        anon = [e["props"].get("a") for e in batch if e["event"] == "deliver_anon"]
+        assert 2 in anon, f"deliver_anon a values: {anon}"
+        print("PASS deliver deliver_anon a=2", detail)
         return
     assert "ready" in names, detail + " no ready event"
     if case in ("churn", "caught", "uncaught"):

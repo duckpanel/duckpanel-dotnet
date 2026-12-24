@@ -91,7 +91,10 @@ public sealed class PlayerTest : MonoBehaviour
             Endpoint = endpoint, FlushAt = 1, HangErrorMs = scenario == "disabled" ? 0 : hangMs
         });
         if (scenario == "deliver")
+        {
             client.Track("deliver_check", new Dictionary<string, object> { ["n"] = 1 });
+            client.Track("deliver_anon", new { a = 2 });
+        }
         else
             client.Track("ready");
 #if UNITY_IOS && !UNITY_EDITOR

@@ -1,5 +1,7 @@
 using System;
+using System.IO;
 using System.Linq;
+using Duckpanel.Unity.Editor;
 using System.Xml.Linq;
 using NUnit.Framework;
 using UnityEditor;
@@ -9,6 +11,35 @@ namespace Duckpanel.Unity.Tests
 {
     public class LinkerPreserveTests
     {
+        [TestCase(false)]
+        [TestCase(true)]
+        public void GameAnonymousTypes(bool stripAnonymousTypes)
+        {
+            var folder = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString()));
+            try
+            {
+                foreach (var name in new[] { "Game", "Other", "UnityEngine", "UnityEditor", "Unity", "System",
+                                             "System.Core", "mscorlib", "netstandard", "Duckpanel" })
+                    File.WriteAllText(Path.Combine(folder.FullName, name + ".dll"), "");
+
+                var xml = LinkerPreserve.Generate(folder.FullName, stripAnonymousTypes);
+                var sdk = xml.Elements("assembly").Single(a => (string)a.Attribute("fullname") == "Duckpanel");
+                Assert.That((string)sdk.Attribute("preserve"), Is.EqualTo("all"));
+                var types = xml.Descendants("type").ToArray();
+                Assert.That(types.Select(t => (string)t.Parent.Attribute("fullname")),
+                    Is.EquivalentTo(stripAnonymousTypes ? Array.Empty<string>() : new[] { "Game", "Other" }));
+                foreach (var type in types)
+                {
+                    Assert.That((string)type.Attribute("fullname"), Is.EqualTo("<>f__AnonymousType*"));
+                    Assert.That((string)type.Attribute("preserve"), Is.EqualTo("all"));
+                }
+            }
+            finally
+            {
+                folder.Delete(true);
+            }
+        }
+
         [Test]
         public void PreservesDuckpanelAssembly()
         {

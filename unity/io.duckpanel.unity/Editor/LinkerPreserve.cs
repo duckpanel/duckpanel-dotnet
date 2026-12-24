@@ -1,4 +1,7 @@
+using System;
 using System.IO;
+using System.Linq;
+using System.Xml.Linq;
 using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
 using UnityEditor.UnityLinker;
@@ -14,8 +17,47 @@ namespace Duckpanel.Unity.Editor
             // The JSON writer reads anonymous payload properties through reflection.
             var directory = Directory.CreateDirectory("Library/Duckpanel");
             var path = Path.Combine(directory.FullName, "link.xml");
-            File.WriteAllText(path, "<linker><assembly fullname=\"Duckpanel\" preserve=\"all\"/></linker>");
+#if DUCKPANEL_STRIP_ANONYMOUS_TYPES
+            const bool stripAnonymousTypes = true;
+#else
+            const bool stripAnonymousTypes = false;
+#endif
+            Generate(data?.inputDirectory, stripAnonymousTypes, report).Save(path);
             return path;
+        }
+
+        internal static XElement Generate(string inputDirectory, bool stripAnonymousTypes, BuildReport report = null)
+        {
+            var linker = new XElement("linker", new XElement("assembly",
+                new XAttribute("fullname", "Duckpanel"), new XAttribute("preserve", "all")));
+            if (stripAnonymousTypes) return linker;
+
+            var files = Directory.Exists(inputDirectory)
+                ? Directory.EnumerateFiles(inputDirectory, "*.dll") : Enumerable.Empty<string>();
+            // Unity 6 can call us before it stages the player DLLs.
+            if (report != null)
+            {
+#if UNITY_2022_2_OR_NEWER
+                var buildFiles = report.GetFiles();
+#else
+                var buildFiles = report.files;
+#endif
+                files = files.Concat(buildFiles
+                    .Where(f => f.role == "ManagedLibrary" || f.role == "DependentManagedLibrary")
+                    .Select(f => f.path).Where(f => f.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)));
+            }
+
+            foreach (var name in files.Select(Path.GetFileNameWithoutExtension).Distinct())
+            {
+                if (name == "Duckpanel" || name == "mscorlib" || name == "netstandard" ||
+                    name.StartsWith("Unity", StringComparison.Ordinal) ||
+                    name.StartsWith("System", StringComparison.Ordinal)) continue;
+
+                linker.Add(new XElement("assembly", new XAttribute("fullname", name),
+                    new XElement("type", new XAttribute("fullname", "<>f__AnonymousType*"),
+                        new XAttribute("preserve", "all"))));
+            }
+            return linker;
         }
     }
 }

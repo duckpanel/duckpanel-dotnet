@@ -4,7 +4,11 @@
 
 - **Fixed** — Unity dropped events when managed code stripping was Low, Medium or High.
   The defaults (Minimal for IL2CPP and Disabled for Mono) were unaffected.
-  The package now keeps Unity from stripping the Duckpanel assembly.
+  The package now keeps the Duckpanel assembly and the game's anonymous types.
+  This also prevents anonymous event properties from disappearing at Medium or High.
+  Set `DUCKPANEL_STRIP_ANONYMOUS_TYPES` to let Unity strip anonymous types.
+  The SDK warns once per process if an object has fields but no readable public properties:
+  `duckpanel: an object's properties were removed by code stripping; pass a Dictionary<string, object> or keep the type in link.xml`
   If you use 0.1.0, add `Assets/link.xml` with the following content until you update:
   `<linker><assembly fullname="Duckpanel" preserve="all"/></linker>`
 

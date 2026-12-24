@@ -201,6 +201,8 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
         return (int)Math.Clamp(value, min, max);
     }
 
+    private static int warnedMissingGetters;
+
     private void Warn(string message)
     {
         try { logger(message); }
@@ -318,6 +320,13 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
                 }
                 snapshotDeadline = long.MaxValue;
                 dirty = false;
+            }
+            // Check after serialization on this client's worker, including SDK batches.
+            if (Json.MissingGetters)
+            {
+                Json.MissingGetters = false;
+                if (Interlocked.Exchange(ref warnedMissingGetters, 1) == 0)
+                    Warn("duckpanel: an object's properties were removed by code stripping; pass a Dictionary<string, object> or keep the type in link.xml");
             }
             foreach (var saved in saves) saved.TrySetResult(true);
             saves.Clear();

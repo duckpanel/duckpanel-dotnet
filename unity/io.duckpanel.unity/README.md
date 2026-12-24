@@ -39,6 +39,25 @@ public sealed class AnalyticsBootstrap : MonoBehaviour
 **WebGL** players warn once on initialization and return `null` without
 starting capture. A WebGL transport is planned for later.
 
+## Code stripping
+
+The Unity package keeps the Duckpanel assembly and all anonymous types in
+your game assemblies, including types you never pass to Duckpanel. To let
+Unity strip anonymous types, add `DUCKPANEL_STRIP_ANONYMOUS_TYPES` under
+Player Settings → Scripting Define Symbols. Duckpanel itself stays protected.
+
+We recommend `Dictionary<string, object>` for event properties. At Medium
+or High stripping, protect the getters of your own named classes with
+`[Preserve]` or a `link.xml` entry.
+
+If an object has fields but no readable public properties, the SDK sends
+it as `{}` and logs this warning once per process. Stripping may have
+removed the getters.
+
+```text
+duckpanel: an object's properties were removed by code stripping; pass a Dictionary<string, object> or keep the type in link.xml
+```
+
 ## Self-hosting
 
 Pass your base URL in `DuckpanelOptions.Endpoint`. The SDK never reads the
