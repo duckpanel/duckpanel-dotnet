@@ -172,6 +172,17 @@ public sealed partial class DeliveryTests
     }
 
     [Fact]
+    public async Task ZeroSampleRateSuppressesScreenLoads()
+    {
+        options.PerformanceSampleRate = 0;
+        await using var c = OpenRecorder();
+        c.Screen("Home");
+        c.RecordScreenLoad(240);
+        await c.FlushAsync();
+        Assert.Empty(Events());
+    }
+
+    [Fact]
     public async Task ScreenLoadsNeedAScreenAndRespectTheRollingMinute()
     {
         await using var c = OpenRecorder();
