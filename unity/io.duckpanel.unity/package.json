@@ -9,5 +9,5 @@
   "documentationUrl": "https://github.com/duckpanel/duckpanel-dotnet",
   "changelogUrl": "https://github.com/duckpanel/duckpanel-dotnet/blob/main/unity/io.duckpanel.unity/CHANGELOG.md",
   "dependencies": { "com.unity.modules.unitywebrequest": "1.0.0" },
-  "files": ["Runtime", "Plugins", "*.meta", "!Tests.meta", "CHANGELOG.md"]
+  "files": ["Runtime", "Editor", "Plugins", "*.meta", "!Tests.meta", "CHANGELOG.md"]
 }

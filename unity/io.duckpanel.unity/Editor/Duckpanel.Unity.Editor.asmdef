@@ -1,0 +1,4 @@
+{
+  "name": "Duckpanel.Unity.Editor",
+  "includePlatforms": ["Editor"]
+}

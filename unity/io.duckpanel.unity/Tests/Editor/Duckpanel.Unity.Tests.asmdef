@@ -1,6 +1,6 @@
 {
   "name": "Duckpanel.Unity.Tests",
-  "references": ["Duckpanel.Unity", "UnityEngine.UI", "Unity.TextMeshPro", "UnityEngine.TestRunner", "UnityEditor.TestRunner"],
+  "references": ["Duckpanel.Unity", "Duckpanel.Unity.Editor", "UnityEngine.UI", "Unity.TextMeshPro", "UnityEngine.TestRunner", "UnityEditor.TestRunner"],
   "overrideReferences": true,
   "precompiledReferences": ["nunit.framework.dll", "Duckpanel.dll"],
   "defineConstraints": ["UNITY_INCLUDE_TESTS"],
