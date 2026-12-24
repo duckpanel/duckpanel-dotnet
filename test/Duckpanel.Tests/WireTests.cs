@@ -12,6 +12,15 @@ public class WireTests
             "sdk-contract-" + File.ReadAllText(Path.Combine(Root, "CONTRACT_VERSION")).Trim(), "fixtures");
 
     [Fact]
+    public void TimingIsReservedForSdkUse()
+    {
+        var props = new Dictionary<string, object?> { ["$name"] = "load", ["$duration_ms"] = 12 };
+        Check(false, "$timing", props);
+        var item = Wire.Event("$timing", 1, "id", props);
+        Assert.Equal("$timing", JsonNode.Parse(Json.Write(item))!["event"]!.GetValue<string>());
+    }
+
+    [Fact]
     public void BuildsContractRequests()
     {
         var files = Directory.GetFiles(Path.Combine(Fixtures, "requests"), "*.json");

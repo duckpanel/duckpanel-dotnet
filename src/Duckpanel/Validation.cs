@@ -16,6 +16,8 @@ internal static class Validation
 
         if (!ValidName(name)) return Reject("event name must contain 1 to 255 characters");
         if (name == "$error") return Reject("$error is reserved for error capture");
+        if (name is "$timing" or "$app_start" or "$screen_load" or "$web_vitals" or "$hang" or "$frame_stats" or "$network_stats")
+            return Reject($"{name} is the SDK's own event name, ignored");
         if (Wire.Snapshot(props) is not JsonValue snapshot || snapshot.Data is not Dictionary<string, object?> map)
             return Reject("properties cannot be encoded as a JSON object");
 

@@ -54,6 +54,29 @@ public sealed class DeliveryTests : IAsyncLifetime
     private static JsonElement Parse(string body) => JsonSerializer.Deserialize<JsonElement>(body);
 
     [Fact]
+    public async Task TrackDropsReservedNamesAndKeepsSdkEvents()
+    {
+        string[] names = ["$timing", "$app_start", "$screen_load", "$web_vitals", "$hang", "$frame_stats", "$network_stats"];
+        await using (var client = Open())
+        {
+            client.Track("$error");
+            foreach (var name in names) client.Track(name);
+            client.Track("valid");
+            client.Identify("user");
+            client.SetUserProperties(new { a = 1 });
+            client.SetOnce(new { b = 2 });
+            client.Increment("a");
+        }
+
+        Assert.Equal(new[] { "duckpanel: $error is reserved for error capture" }
+            .Concat(names.Select(name => $"duckpanel: {name} is the SDK's own event name, ignored")), warnings);
+        var batch = Parse(Assert.Single(bodies));
+        Assert.Equal(8, batch.GetProperty("sdk").GetProperty("dropped").GetInt32());
+        Assert.Equal(new[] { "valid", "$identify", "$set", "$set_once", "$add" },
+            batch.GetProperty("events").EnumerateArray().Select(e => e.GetProperty("event").GetString()));
+    }
+
+    [Fact]
     public async Task BurstOnlySnapshotsAtBatchBoundaries()
     {
         options.FlushAt = 500;
