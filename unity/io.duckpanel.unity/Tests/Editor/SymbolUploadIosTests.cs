@@ -67,7 +67,10 @@ namespace Duckpanel.Unity.Tests
         {
             int before = ScriptPhases();
             PostProcess();
+            Assert.AreEqual("duckpanel: Xcode will upload dSYMs to " + Url, logs.Single());
             PostProcess();
+            Assert.AreEqual("duckpanel: Xcode upload phase already present; its URL is unchanged", logs.Last());
+            Assert.AreEqual(2, logs.Count);
             Assert.AreEqual(before + 1, ScriptPhases());
             Assert.IsNotNull(SymbolUploadIos.FindPhase(root));
             Assert.AreEqual(1, Regex.Matches(File.ReadAllText(project),
@@ -107,6 +110,37 @@ namespace Duckpanel.Unity.Tests
             StringAssert.Contains("Duckpanel/upload-symbols.sh", written);
             StringAssert.Contains("|| true", written);
             StringAssert.Contains(SymbolUploadIos.PhaseName, written);
+        }
+
+        [Test]
+        public void UrlQuoted()
+        {
+            const string url = "http://127.0.0.1:1/a'b$(x)";
+            PostProcess(Token, null, url);
+            string line = Regex.Matches(File.ReadAllText(project), @"shellScript = ""((?:[^""\\]|\\.)*)"";")
+                .Cast<Match>().Select(m => Regex.Replace(m.Groups[1].Value, @"\\(.)", "$1"))
+                .Single(l => l.Contains("upload-symbols.sh"));
+            StringAssert.Contains("'http://127.0.0.1:1/a'\\''b$(x)'", line);
+
+            // Run the phase line with a stub uploader and an x on PATH that would leave a marker.
+            string bin = Path.Combine(root, "bin"), marker = Path.Combine(root, "marker"), args = Path.Combine(root, "args");
+            Directory.CreateDirectory(bin);
+            File.WriteAllText(Path.Combine(bin, "x"), "#!/bin/sh\ntouch \"" + marker + "\"\n");
+            File.WriteAllText(Copied, "printf '%s' \"$1\" > \"" + args + "\"\n");
+            var info = new System.Diagnostics.ProcessStartInfo("/bin/sh") { UseShellExecute = false, RedirectStandardInput = true };
+            info.Environment["PROJECT_DIR"] = root;
+            info.Environment["PATH"] = bin + ":/bin:/usr/bin";
+            using (var chmod = System.Diagnostics.Process.Start("/bin/chmod", "+x \"" + Path.Combine(bin, "x") + "\""))
+                chmod.WaitForExit();
+            using (var process = System.Diagnostics.Process.Start(info))
+            {
+                process.StandardInput.Write(line + "\n");
+                process.StandardInput.Close();
+                process.WaitForExit();
+                Assert.AreEqual(0, process.ExitCode);
+            }
+            Assert.AreEqual(url, File.ReadAllText(args));
+            Assert.IsFalse(File.Exists(marker), "$(x) ran");
         }
 
         [Test]

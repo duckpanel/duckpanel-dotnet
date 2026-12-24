@@ -52,7 +52,11 @@ namespace Duckpanel.Unity.Editor
 
                 var project = new Project(xcode);
                 string target = project.Call<string>("GetUnityMainTargetGuid");
-                if (project.Phase(target) != null) return;
+                if (project.Phase(target) != null)
+                {
+                    logger("duckpanel: Xcode upload phase already present; its URL is unchanged", false);
+                    return;
+                }
                 // The URL is single-quoted for the shell; it is not secret. "|| true": never fail the build.
                 string line = $"/bin/sh \"$PROJECT_DIR/{Folder}/{Script}\" '{url.Replace("'", "'\\''")}' || true";
                 project.Call<string>("AddShellScriptBuildPhase", target, PhaseName, "/bin/sh", line);

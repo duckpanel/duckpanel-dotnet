@@ -55,13 +55,17 @@ request() {
     done
 }
 
-# The server's reason: one line, the token redacted, at most 200 characters.
+# The server's reason: one line, the token redacted in the whole body before it is cut to 200 characters.
 reason() {
-    head -c 4096 "$temp/body" | tr '\r\n' '  ' | redact | cut -c 1-200
+    tr '\r\n' '  ' < "$temp/body" | redact | cut -c 1-200
 }
 
 # Logs a failed request. 401, 409 and 503 end the run; other statuses skip the file.
 failed() {
+    if [ -z "$status" ]; then
+        say "curl unavailable; no symbols uploaded"
+        exit 0
+    fi
     if [ "$status" = 000 ]; then
         say "cannot reach $url; no symbols uploaded"
         exit 0

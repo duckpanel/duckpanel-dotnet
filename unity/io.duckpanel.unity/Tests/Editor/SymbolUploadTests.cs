@@ -411,6 +411,14 @@ namespace Duckpanel.Unity.Tests
             foreach (string line in recorded.Split('\n').Where(l => l.StartsWith("@")))
                 Assert.IsFalse(File.Exists(line.Substring(1)), line);
             StringAssert.Contains("@", recorded);
+            // It talks only to the given URL and never follows a redirect.
+            string[] lines = recorded.Split('\n');
+            Assert.AreEqual(2, lines.Count(l => l.StartsWith("http")));
+            foreach (string line in lines.Where(l => l.StartsWith("http")))
+                StringAssert.StartsWith(url + "/v1/", line);
+            CollectionAssert.DoesNotContain(lines, "-L");
+            CollectionAssert.DoesNotContain(lines, "--location");
+            CollectionAssert.DoesNotContain(lines, "--location-trusted");
         }
 
         [Test]
