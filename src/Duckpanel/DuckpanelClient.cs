@@ -34,6 +34,8 @@ public sealed class DuckpanelOptions
     /// <summary>Milliseconds before a main-thread hang becomes an error. Nonpositive disables hang errors.</summary>
     public double HangErrorMs { get; set; } = 2000;
     internal int? ProcessId { get; set; }
+    internal Func<string, long?>? Inode { get; set; }
+    internal string AppRoot { get; set; } = "/data/app/";
     internal Func<int, long, ExitRecord?>? ExitRecord { get; set; }
     internal Action<DuckpanelClient, bool>? NativeConsent { get; set; }
     internal Action? NativeClose { get; set; }
@@ -176,6 +178,8 @@ public sealed partial class DuckpanelClient : IAsyncDisposable
         HangThreshold = ValidateHangThreshold(options.HangThresholdMs);
         captureErrors = options.CaptureErrors;
         processId = options.ProcessId;
+        inode = options.Inode;
+        appRoot = options.AppRoot;
         exitRecord = options.ExitRecord;
         nativeConsent = options.NativeConsent;
         nativeClose = options.NativeClose;

@@ -1,0 +1,132 @@
+using System.Text;
+using System.Text.Json;
+
+namespace Duckpanel.Tests;
+
+public sealed partial class DeliveryTests
+{
+    private const string AndroidHeader = Header + "pid 42\ntid 43\nsignal 11\ncode 1\nfault 0xab\ntime 1234\ncontext 21\n{\"$screen_name\":\"é\"}\n";
+    private const string AndroidFrames = "frame 0x201a\nframe 0x3000\nframe 0x4000\nframes-end\nmaps\n";
+    private const string AndroidMaps = "1000-2000 r--p 0 08:01 9 /data/app/libil2cpp.so\n" +
+        "2000-3000 r-xp 1000 08:01 9 /data/app/libil2cpp.so\n3000-4000 r-xp 0 08:01 9 /system/lib64/libc.so\n4000-5000 rw-p 0 00:00 0 [heap]\n";
+
+    [Theory]
+    [InlineData(7, "SIGBUS", "Bus error")]
+    [InlineData(31, "SIGSYS", "Bad system call")]
+    [InlineData(11, "SIGSEGV", "Invalid memory access")]
+    [InlineData(8, "SIGFPE", "Arithmetic exception")]
+    [InlineData(4, "SIGILL", "Illegal instruction")]
+    [InlineData(6, "SIGABRT", "Abort")]
+    [InlineData(5, "SIGTRAP", "Trace or breakpoint trap")]
+    public void AndroidRecordSignal(int number, string type, string message)
+    {
+        var crash = NativeStack.Parse(AndroidHeader.Replace("signal 11", $"signal {number}") + "frame 0x1\n")!;
+        Assert.Equal(type, crash.Signal);
+        Assert.Equal(42, crash.Pid);
+        Assert.Equal(43, crash.Tid);
+        Assert.Equal(number, crash.SignalNumber);
+        Assert.Equal("0xab", crash.FaultAddress);
+        Assert.Equal(message, crash.Message);
+        Assert.Empty(crash.Frames);
+        Assert.Empty(crash.Modules);
+        Assert.Equal("SIGBUS", NativeStack.Parse(Crash.Replace("signal 11", "signal 10"))!.Signal);
+    }
+
+    [Fact]
+    public void AndroidRecordInvalid()
+    {
+        foreach (var part in new[] { Header, "pid 42\n", "signal 11\n" })
+            Assert.Null(NativeStack.Parse(AndroidHeader.Replace(part, "")));
+        Assert.Null(NativeStack.Parse(""));
+        Assert.Null(NativeStack.Parse(AndroidHeader.Replace("signal 11", "signal 10")));
+        Assert.Empty(NativeStack.Parse(AndroidHeader + string.Concat(Enumerable.Repeat("frame 0x201a\n", 101)) + "frames-end\nmaps\n" + AndroidMaps)!.Frames);
+    }
+
+    [Theory]
+    [InlineData("libil2cpp.so", true)]
+    [InlineData("libunity.so", false)]
+    [InlineData("libgame.so", false)]
+    [InlineData("libmain.so", false)]
+    [InlineData("libc++_shared.so", false)]
+    [InlineData("libswappywrapper.so", false)]
+    [InlineData("libduckpanel.so", false)]
+    [InlineData("base.odex", false)]
+    public void AndroidRecordPartialMaps(string name, bool app)
+    {
+        var crash = NativeStack.Parse(AndroidHeader.Replace("21\n{\"$screen_name\":\"é\"}", "1\n{") +
+            AndroidFrames + AndroidMaps.Replace("libil2cpp.so", name))!;
+        Assert.Null(crash.Context);
+        var frames = JsonSerializer.SerializeToElement(crash.Frames);
+        Assert.Equal(2, frames.GetArrayLength());
+        Assert.Equal(app, frames[0].GetProperty("in_app").GetBoolean());
+        Assert.False(frames[1].GetProperty("in_app").GetBoolean());
+        Assert.Equal("0x1000", JsonSerializer.SerializeToElement(crash.Modules)[0].GetProperty("base").GetString());
+    }
+
+    [Theory]
+    [InlineData(41, 9, true)]
+    [InlineData(42, 9, true)]
+    [InlineData(42, 10, false)]
+    public async Task AndroidRecordRecovery(int pid, long inode, bool wide)
+    {
+        await LaunchExit(pid);
+        var apk = Path.Combine(directory.FullName, "base.apk");
+        File.WriteAllBytes(apk, new byte[0x8000].Concat(AndroidElf(wide)).ToArray());
+        File.WriteAllText(Previous, AndroidHeader + AndroidFrames +
+            $"1000-2000 r--p 8000 08:01 9 {apk}\n2000-3000 r-xp 9000 08:01 9 {apk}\n3000-4000 r-xp 0 08:01 9 /partial");
+        options.Inode = _ => inode;
+        options.AppRoot = directory.FullName;
+        await LaunchExit(50);
+        if (pid != 42) { Assert.Empty(Events()); return; }
+        var item = Assert.Single(Events());
+        Assert.Equal(1234, item.GetProperty("time").GetInt64());
+        var props = Props(item);
+        Assert.Equal("é", props.GetProperty("$screen_name").GetString());
+        Assert.Equal("signal", props.GetProperty("$mechanism").GetString());
+        Assert.True(props.GetProperty("$fatal").GetBoolean());
+        var frame = Assert.Single(props.GetProperty("$frames").EnumerateArray());
+        Assert.True(frame.GetProperty("in_app").GetBoolean());
+        Assert.Equal("0x201a", frame.GetProperty("addr").GetString());
+        var module = Assert.Single(props.GetProperty("$modules").EnumerateArray());
+        Assert.Equal("libapp.so", module.GetProperty("name").GetString());
+        Assert.Equal("0x1000", module.GetProperty("base").GetString());
+        Assert.Equal(wide ? "arm64" : "arm", module.GetProperty("arch").GetString());
+        Assert.Equal(inode == 9, module.TryGetProperty("debug_id", out var id));
+        if (inode == 9) Assert.Equal("b30dceb9a7263667", id.GetString());
+    }
+
+    private static byte[] AndroidElf(bool wide)
+    {
+        var data = new byte[512];
+        using var writer = new BinaryWriter(new MemoryStream(data));
+        void Put(int at, int value) { writer.BaseStream.Position = at; writer.Write(value); }
+        int header = wide ? 64 : 52, stride = wide ? 56 : 32, word = wide ? 8 : 4;
+        Put(0, 0x464c457f);
+        Put(4, wide ? 0x10102 : 0x10101);
+        Put(18, wide ? 183 : 40);
+        Put(wide ? 32 : 28, header);
+        Put(wide ? 54 : 42, stride);
+        writer.BaseStream.Position -= 2;
+        writer.Write((short)3);
+        void Segment(int i, int type, int offset, int size)
+        {
+            int p = header + i * stride;
+            Put(p, type);
+            Put(p + word, offset);
+            Put(p + 2 * word, 4096 + offset);
+            Put(p + 4 * word, size);
+        }
+        Segment(0, 1, 0, 512);
+        Segment(1, 4, 256, 24);
+        Segment(2, 2, 320, 48);
+        Put(256, 4);
+        writer.Write(8);
+        writer.Write(3);
+        writer.Write(0x554e47);
+        writer.Write(Convert.FromHexString("b30dceb9a7263667"));
+        int pos = 320;
+        foreach (int value in new[] { 5, 4496, 14, 1, 0, 0 }) { Put(pos, value); pos += word; }
+        Encoding.UTF8.GetBytes("/private/libapp.so").CopyTo(data, 401);
+        return data;
+    }
+}

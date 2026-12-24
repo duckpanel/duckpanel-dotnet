@@ -8,7 +8,7 @@ using JsonArray = System.Collections.Generic.List<object?>;
 
 namespace Duckpanel;
 
-internal sealed class NativeStack
+internal sealed partial class NativeStack
 {
     internal string? Signal { get; private set; }
     internal string? Message { get; private set; }
@@ -32,10 +32,12 @@ internal sealed class NativeStack
         _ => throw new FormatException()
     };
 
-    internal static NativeStack? Parse(string record)
+    internal static NativeStack? Parse(string record, Func<string, long?>? inode = null, string appRoot = "/data/app/", int? previousPid = null)
     {
         try
         {
+            if (record.StartsWith("duckpanel-native 1\npid ", StringComparison.Ordinal))
+                return ParseAndroid(Encoding.UTF8.GetBytes(record), inode, appRoot, previousPid);
             if (record.Length > 262144) return null;
             using var lines = new StringReader(record);
             if (lines.ReadLine() != "duckpanel-native 1") return null;
@@ -137,6 +139,8 @@ internal sealed class NativeStack
 
 public sealed partial class DuckpanelClient
 {
+    private readonly Func<string, long?>? inode;
+    private readonly string appRoot;
     private Action<byte[]>? crashContext;
 
     internal void SetNativeCapture(Action<byte[]>? context, Func<string?>? sampler)
@@ -201,7 +205,7 @@ public sealed partial class DuckpanelClient
         try
         {
             var info = new FileInfo(storage.FilePath(file));
-            return info.Exists && info.Length <= 524288 ? File.ReadAllText(info.FullName, new UTF8Encoding(false, true)) : null;
+            return info.Exists && info.Length <= (file == "native.prev" ? NativeStack.AndroidLimit : 524288) ? File.ReadAllText(info.FullName, new UTF8Encoding(false, true)) : null;
         }
         catch (Exception) { return null; }
     }
@@ -219,7 +223,7 @@ public sealed partial class DuckpanelClient
         capturing = true;
         try
         {
-            var crash = ReadNative("native.prev") is string record ? NativeStack.Parse(record) : null;
+            var crash = ReadNative("native.prev") is string record ? NativeStack.Parse(record, inode, appRoot, previous?.Pid ?? 0) : null;
             var exit = previous is { } run ? ReadExit(run.Pid, run.Start) : null;
             // Resolve CRASH_NATIVE tombstones here before falling back to our signal.
             if (crash is { Signal: not null, Void: false })
