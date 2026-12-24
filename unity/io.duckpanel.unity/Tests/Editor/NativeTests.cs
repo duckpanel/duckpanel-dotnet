@@ -92,6 +92,12 @@ namespace Duckpanel.Unity.Tests
             Assert.IsNull(options.NativeSampler);
             Assert.IsNull(native.Watchdog);
             client.Track("still-delivered");
+            StringAssert.Contains("still-delivered", Receive());
+            CollectionAssert.AreEqual(new[] { "duckpanel: native crash capture unavailable" }, warnings);
+        }
+
+        private string Receive()
+        {
             var request = server.GetContextAsync();
             Assert.IsTrue(request.Wait(5000));
             var context = request.Result;
@@ -99,8 +105,48 @@ namespace Duckpanel.Unity.Tests
             string body = reader.ReadToEnd();
             context.Response.StatusCode = 200;
             context.Response.Close();
-            StringAssert.Contains("still-delivered", body);
-            CollectionAssert.AreEqual(new[] { "duckpanel: native crash capture unavailable" }, warnings);
+            return body;
+        }
+
+        private void AssertNoMoreRequests()
+        {
+            var request = server.GetContextAsync();
+            Assert.IsTrue(client.FlushAsync().Wait(5000));
+            Assert.IsFalse(request.IsCompleted);
+        }
+
+        private static string Record => "duckpanel-native 1\nsignal 11\ncode 1\ntime " +
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + "\ncontext 2\n{}\n";
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void StoredConsentControlsRecovery(bool enabled)
+        {
+            options.OptOutByDefault = true;
+            var previous = new DuckpanelClient("key", options);
+            if (enabled) previous.OptIn();
+            else previous.OptOut();
+            previous.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            File.WriteAllText(Crash, Record);
+            var rotated = Path.Combine(directory, "native.prev");
+            var hang = Path.Combine(directory, "hang.json");
+            if (!enabled)
+            {
+                File.WriteAllText(rotated, Record);
+                File.WriteAllText(hang, "saved");
+            }
+            Start();
+            Assert.AreEqual(enabled ? 1 : 0, fake.Installs);
+            if (enabled)
+            {
+                var body = Receive();
+                StringAssert.Contains("SIGSEGV", body);
+                Assert.AreEqual(1, System.Text.RegularExpressions.Regex.Matches(body, @"\$mechanism").Count);
+            }
+            else Assert.AreEqual("", File.ReadAllText(Crash));
+            Assert.IsFalse(File.Exists(rotated));
+            Assert.IsFalse(File.Exists(hang));
+            AssertNoMoreRequests();
         }
 
         [Test]
@@ -124,13 +170,15 @@ namespace Duckpanel.Unity.Tests
             Assert.AreEqual(1, fake.Stops);
             Assert.IsFalse(File.Exists(hang));
             Assert.AreEqual("", File.ReadAllText(Crash));
-            File.WriteAllText(Crash, "private");
+            File.WriteAllText(Crash, Record);
             string seen = null;
             fake.Load = path => { seen = File.ReadAllText(path); return 1; };
             client.OptIn();
             client.SaveAndFlush();
             Assert.AreEqual("", seen);
             Assert.AreEqual(2, fake.Installs);
+            Assert.IsFalse(File.Exists(Path.Combine(directory, "native.prev")));
+            AssertNoMoreRequests();
         }
 
         [TestCase(false, true, false)]

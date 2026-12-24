@@ -47,7 +47,7 @@ namespace Duckpanel.Unity
         private readonly IPlugin plugin;
         private string path;
         private Action<string> logger;
-        private bool installed, mainSet;
+        private bool installed, mainSet, optedOutThisRun;
         private int failed;
         private volatile HangWatchdog watchdog;
         internal HangWatchdog Watchdog => watchdog;
@@ -117,11 +117,12 @@ namespace Duckpanel.Unity
         {
             if (!enabled)
             {
+                optedOutThisRun = true;
                 Close();
                 client.SetNativeCapture(null, null);
                 return;
             }
-            if (failed != 0 || (!installed && !Install(false))) return;
+            if (failed != 0 || (!installed && !Install(rotate: !optedOutThisRun))) return;
             client.SetNativeCapture(Context, Sample);
             if (client.CanSample) watchdog = client.StartHangWatchdog();
         }
