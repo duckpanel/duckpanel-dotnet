@@ -115,6 +115,11 @@ Use `DuckpanelOptions.Performance` to switch off `AppStart`, `ScreenLoad`, `Hang
 frames and network calls using a random value saved per installation. The headless core has no
 automatic collectors. These settings leave custom timings unchanged.
 
+In Unity, the active scene sets the screen. The SDK measures startup, scene loads, frames
+and hangs. Use `DuckpanelUnity.Send(request)` for network measurements. See the
+[Unity performance guide](unity/io.duckpanel.unity/README.md#performance) for
+`HangThresholdMs`, `NetworkName` and platform limits.
+
 ## Screens
 
 Call `client.Screen("Order details")` when the view changes. The SDK adds the name to the error trail

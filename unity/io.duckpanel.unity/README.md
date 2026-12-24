@@ -94,6 +94,28 @@ run off the main thread, so avoid Unity APIs. Use `string`, `long`, finite
 `double`, `bool`, `null`, `IDictionary<string, object?>` or `IList<object?>`.
 Unsupported values are removed with one warning per affected report.
 
+## Performance
+
+Unity tracks the active scene as the current screen. WebGL players collect no performance data.
+
+- **Frames and hangs** use the time between consecutive `Update` calls. Pauses, focus loss,
+  Editor pauses, the first frame after resuming and time with a debugger attached are excluded.
+  A hang is a frame duration only, without a stack trace. Set `DuckpanelOptions.HangThresholdMs`
+  to change the threshold (500 ms by default, minimum 250 ms).
+- **Scene load** runs from scene activation to the first drawn frame.
+- **Cold start** runs from application start to the end of the first frame. Warm starts
+  are measured only on iOS and Android.
+- **Network** measures only requests sent with `DuckpanelUnity.Send(request)`. Use it in place
+  of `request.SendWebRequest()` to get the same operation. The SDK excludes its own endpoint.
+  Default names omit queries and replace ID-like path segments with `*`. Set
+  `DuckpanelOptions.NetworkName` to a callback taking `(url, method, name)`. Return a safe
+  name or return null or an empty string to skip the call. If the callback throws, the SDK
+  warns and keeps the default name.
+
+The `AppStart`, `ScreenLoad`, `Frames`, `Hangs` and `Network` switches on
+`DuckpanelOptions.Performance` default to true. `PerformanceSampleRate` (0 to 1, default 1)
+samples scene loads, frames and network calls per installation.
+
 ## Development
 
 From the repository root, run `./scripts/pack-unity.sh` with .NET 11 and

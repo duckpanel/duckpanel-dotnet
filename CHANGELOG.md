@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Unity tracks the active scene and measures startup, scene loads, frames and hang durations.
+- Measure UnityWebRequest calls with `DuckpanelUnity.Send` and customize endpoint names with `NetworkName`.
 - Measure custom timings with `Time` and `TimeEnd`. `Track` now refuses the SDK’s
   reserved performance event names.
 - Set the current screen with `Screen` and normalize paths with `RouteName`.

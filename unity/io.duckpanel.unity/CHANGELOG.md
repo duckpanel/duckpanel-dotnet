@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Unity tracks the active scene and measures startup, scene loads, frames and hang durations.
+- Measure UnityWebRequest calls with `DuckpanelUnity.Send` and customize endpoint names with `NetworkName`.
+
 ## 0.1.0 (2026-12-21)
 
 - The Unity package includes the .NET core, platform and device properties,
