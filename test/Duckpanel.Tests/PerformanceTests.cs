@@ -224,7 +224,7 @@ public sealed partial class DeliveryTests
         Assert.Equal("cold", Props(e).GetProperty("$start_kind").GetString());
         Assert.Equal(812, Props(e).GetProperty("$duration_ms").GetInt32());
         Assert.All(Props(e).EnumerateObject(), p => Assert.Contains(p.Name, new[] {
-            "$platform", "$os", "$os_version", "$app_version", "$device_model", "$session_id", "$start_kind", "$duration_ms" }));
+            "$platform", "$os", "$os_version", "$app_version", "$device_model", "$session_id", "$session_start", "$start_kind", "$duration_ms" }));
     }
 
     [Fact]

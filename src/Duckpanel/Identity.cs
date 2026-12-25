@@ -18,6 +18,7 @@ public sealed partial class DuckpanelClient
     private readonly TaskCompletionSource<bool> ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private volatile bool optedOut;
     private string session = Guid.NewGuid().ToString();
+    private string? markedSession;
     private DateTimeOffset? lastEvent;
     private readonly Queue<(long Time, string Name, JsonValue? Data)> trail = new();
     internal int TrailCount => trail.Count;
@@ -214,10 +215,31 @@ public sealed partial class DuckpanelClient
         return null;
     }
 
+    private static readonly string[] ReservedProperties =
+    {
+        "$session_start", "$groups", "$referrer_host", "$utm_source", "$utm_medium",
+        "$utm_campaign", "$utm_term", "$utm_content"
+    };
+
+    private void DropReserved(Dictionary<string, object?> properties)
+    {
+        foreach (var key in ReservedProperties)
+            if (properties.Remove(key)) Warn($"duckpanel: {key} is reserved, ignored");
+    }
+
+    private void Mark(Dictionary<string, object?> properties, string nextSession)
+    {
+        if (markedSession == nextSession) return;
+        properties["$session_start"] = true;
+        markedSession = nextSession;
+    }
+
     public void Register(object properties) => Persist(() =>
     {
         if (optedOut || Properties(properties) is not JsonValue values) return;
-        foreach (var property in (Dictionary<string, object?>)values.Data!) state.Super[property.Key] = property.Value;
+        var map = (Dictionary<string, object?>)values.Data!;
+        DropReserved(map);
+        foreach (var property in map) state.Super[property.Key] = property.Value;
     });
 
     public void Track(string eventName, object? properties = null, object? ttl = null) =>
@@ -245,12 +267,14 @@ public sealed partial class DuckpanelClient
         AddReleaseFields(merged);
         merged["$session_id"] = nextSession;
         foreach (var property in (Dictionary<string, object?>)caller.Data!) merged[property.Key] = property.Value;
+        DropReserved(merged);
         if (Validation.Track(eventName, merged, Warn) is not JsonValue snapshot)
         {
             dirty = true;
             state.Dropped++;
             return;
         }
+        Mark((Dictionary<string, object?>)snapshot.Data!, nextSession);
         session = nextSession;
         lastEvent = now;
         int? days = lifetime?.EventDays(now);

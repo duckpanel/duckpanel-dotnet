@@ -174,6 +174,8 @@ public sealed partial class DuckpanelClient
         }
         else report["$session_id"] = previous?.GetValueOrDefault("$session_id") as string ?? nextSession;
         if (mechanism != "exception") report["$mechanism"] = mechanism;
+        report.Remove("$session_start");
+        if (!previousRun) Mark(report, nextSession);
         var props = FitReport(report);
         session = nextSession;
         lastEvent = now;
@@ -282,7 +284,7 @@ public sealed partial class DuckpanelClient
         if (Encoding.UTF8.GetByteCount(snapshot.GetRawText()) > Budget) throw new ArgumentException();
         if (state.Super.Count == 0) return snapshot;
         foreach (var pair in state.Super)
-            if (!report.ContainsKey(pair.Key)) report[pair.Key] = pair.Value;
+            if (Array.IndexOf(ReservedProperties, pair.Key) < 0 && !report.ContainsKey(pair.Key)) report[pair.Key] = pair.Value;
         var merged = Wire.Snapshot(report);
         return merged.HasValue && Encoding.UTF8.GetByteCount(merged.Value.GetRawText()) <= Budget
             ? merged.Value : snapshot;

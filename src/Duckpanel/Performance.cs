@@ -208,6 +208,7 @@ public sealed partial class DuckpanelClient
         if (Validation.Track(name, merged, Warn, performance: true) is not JsonValue snapshot) return;
         if (!summary)
         {
+            Mark((Dictionary<string, object?>)snapshot.Data!, nextSession);
             session = nextSession;
             lastEvent = now;
         }

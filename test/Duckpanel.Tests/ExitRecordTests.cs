@@ -48,6 +48,7 @@ public sealed partial class DeliveryTests
         client.RecoverNative();
         await client.FlushAsync();
         var p = Props(Assert.Single(Events()));
+        Assert.False(p.TryGetProperty("$session_start", out _));
         Assert.Equal(source is "stone" or "handler" ? "signal" : "exit", p.GetProperty("$mechanism").GetString());
         if (source is "unset" or "legacy" or "null")
         {

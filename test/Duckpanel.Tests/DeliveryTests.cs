@@ -956,6 +956,7 @@ public sealed partial class DeliveryTests : IAsyncLifetime
         var events = Events();
         Assert.Equal(4, events.Length);
         Assert.All(events, e => Assert.False(Props(e).TryGetProperty("$session_id", out _)));
+        Assert.All(events, e => Assert.False(Props(e).TryGetProperty("$session_start", out _)));
         JsonElement Find(string name, string key, string value) =>
             Props(events.Single(e => e.GetProperty("event").GetString() == name && Props(e).GetProperty(key).GetString() == value));
         var get = Find("$network_stats", "$method", "GET");
