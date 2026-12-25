@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Notable** — Android players (IL2CPP, arm64) now report native crashes on
+  the next launch. The SDK uses Android's crash record on Android 12 and later
+  when available. Otherwise it uses its own handler. Tested only on the
+  Android 17 arm64 emulator. Android still sends hang durations only.
+- On Android 11 and later, players with Unity's Android JNI module now report
+  exit reasons such as Java crashes.
+- Android builds can upload libraries from `symbols.zip` by build ID with
+  `DUCKPANEL_UPLOAD_TOKEN`. In Android **Debug Symbols**, choose **Public**
+  or **Full** and **Zip**. Unity 6 leaves symbols off by default.
+
 - **Changed** — Enum property values used to be sent as `{}`. The SDK now sends
   the name as a string, or the number as text for an unnamed value.
 

@@ -181,8 +181,8 @@ catch (Exception error)
 ## Native crashes
 
 Install the Unity package from OpenUPM or choose **Add package from tarball**.
-A Git URL is unsupported. Git lacks `Duckpanel.dll`, `libduckpanel.dylib` and
-`Plugins/iOS/duckpanel_native.c`.
+A Git URL is unsupported. Git lacks `Duckpanel.dll`, `libduckpanel.dylib`,
+`Plugins/iOS/duckpanel_native.c` and `Plugins/Android/duckpanel_native.c`.
 Without the dylib, a macOS player warns once (`duckpanel: native crash capture unavailable`)
 and continues without native capture or hang errors.
 Without the C source, an iOS build fails to link with undefined `dp_` symbols.
@@ -196,7 +196,22 @@ A crash reporter installed later can replace the handler. Duckpanel misses
 the crash unless that reporter forwards the signal.
 
 Native crashes and hangs include no screenshot or game log.
-Native capture does not yet support Android, Windows or Linux.
+Native capture does not yet support Windows or Linux.
+
+Android players support native crashes with IL2CPP on arm64. Mono on Android
+is unsupported. On the next launch, the SDK builds one report per crash.
+On Android 12 and later, it uses Android's crash record (the tombstone).
+On older versions, or if Android has no usable record, it uses the record
+saved by the SDK's own crash handler.
+
+Each address is relative to its library and includes the library's build ID
+when available. Only `libil2cpp.so` and other `.so` files your game ships
+count as app code. Unity engine and system libraries are excluded.
+
+Android testing covered only the Android 17 (API 37) arm64 emulator.
+We forced the SDK to use its own handler's record on Android 17.
+We haven't tested on physical devices or on an Android 11 or earlier
+system image. We couldn't verify ANR or low-memory exits on the emulator.
 
 iOS is tested in the simulator only, not yet on a device.
 iOS players store pending reports under `Application.persistentDataPath`,
@@ -218,11 +233,13 @@ If the player dies during the freeze, the next launch reports a fatal
 Set `HangErrorMs = 0` to keep only the `$hang` duration.
 Set `Performance.Hangs = false` to stop both.
 
+Android players send only hang durations (`$hang`) for now. They don't report hang errors.
+
 ## Readable native crashes
 
-IL2CPP is tested on macOS arm64 and in the iOS simulator. Crash and hang reports contain only
-native frames under IL2CPP. There are no method names on the device.
-Duckpanel names game methods only after the build step uploads `GameAssembly.dSYM`.
+On macOS arm64 and in the iOS simulator, IL2CPP crash and hang reports
+contain only native frames. There are no method names on the device.
+On macOS, Duckpanel names game methods only after the build step uploads `GameAssembly.dSYM`.
 
 Set `DUCKPANEL_UPLOAD_TOKEN` in the Unity build environment.
 After a macOS player build, the Editor uploads the DWARF files from
@@ -236,6 +253,22 @@ about 370 MB per build.
 Without a token, the build skips uploads. Set `DUCKPANEL_UPLOAD_SYMBOLS=false`
 to skip them even with a token. Upload failures warn and the build continues.
 Uploads have been tested only over HTTP to a local server, not yet over HTTPS.
+
+### Android
+
+Unity 6 creates no `symbols.zip` by default. Open **Build Profiles** (or
+**Build Settings**) → **Android** → **Debug Symbols**. Choose **Public**
+or **Full** and set the format to **Zip**.
+
+The build step uses the same `DUCKPANEL_UPLOAD_TOKEN`, `DUCKPANEL_URL` and
+`DUCKPANEL_UPLOAD_SYMBOLS` settings as on macOS. With uploads enabled,
+it uploads the libraries from the zip by build ID after an Android build.
+If the zip is missing, it warns once and names the **Debug Symbols** setting.
+It never changes your build settings.
+
+For exported Gradle projects or CI builds, upload symbols with the Duckpanel CLI.
+When you export a Gradle project with uploads enabled, the build step prints
+a one-line reminder to use the CLI.
 
 ### iOS
 
@@ -262,6 +295,15 @@ named **Upload dSYMs to duckpanel** to the `Unity-iPhone` target. It copies
 - To remove the upload, delete the phase in Xcode, or set `DUCKPANEL_UPLOAD_SYMBOLS=false`.
 
 ## Exit records
+
+On Android 11 and later, the SDK checks Android's exit record on the next
+launch to find out why the previous run ended. It reports each error once.
+Examples include a Java crash, an app that stopped responding (ANR) or Android closing the
+game to free memory.
+
+Exit records require Unity's built-in Android JNI module
+(`com.unity.modules.androidjni`). Without it, the SDK logs one warning
+naming the module. Native crash capture still works through the SDK's own handler.
 
 macOS and iOS players have no exit records.
 
