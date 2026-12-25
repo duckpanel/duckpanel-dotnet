@@ -487,14 +487,14 @@ static char *context(char *p) {
 static unsigned walk(uintptr_t *out, const int *pipe, uintptr_t pc, uintptr_t lr, uintptr_t fp, uintptr_t sp) {
     unsigned count = 0;
     out[count++] = pc;
-    while (count + 2 <= MAX_FRAMES && fp >= sp && fp - sp < (1u << 20) && fp % sizeof(uintptr_t) == 0) {
+    while (count < MAX_FRAMES && fp >= sp && fp - sp < (1u << 20) && fp % sizeof(uintptr_t) == 0) {
         uintptr_t pair[2];
         if (write(pipe[1], (void *)fp, sizeof(pair)) != sizeof(pair) ||
             read(pipe[0], pair, sizeof(pair)) != sizeof(pair)) break;
         pair[1] = strip(pair[1]);
         if (lr && lr != pair[1]) out[count++] = lr;
         lr = 0;
-        if (!pair[1]) break;
+        if (!pair[1] || count == MAX_FRAMES) break;
         out[count++] = pair[1];
         if (pair[0] <= fp) break;
         fp = pair[0];
@@ -672,13 +672,19 @@ fail:
 // sees done for its own request reads them, so a late handler never writes under a reader.
 enum { IDLE, REQUESTED, BUSY, DONE };
 static atomic_uint urge_state;
-static atomic_int urge_held, main_tid;
+static atomic_int urge_held, main_tid, sampling;
 static struct sigaction urge_previous;
 // Opened once and never closed: a handler that runs after an uninstall, or a later handler
 // that chains to ours, must not write stack memory into a reused descriptor.
 static int urge_pipe[2] = {-1, -1};
 static uintptr_t urge_frames[MAX_FRAMES];
 static unsigned urge_count;
+#ifdef DP_TEST
+// Stage 0: a request is pending, before tgkill; nonzero skips it. Stage 1: the handler is done,
+// before the frames are copied. dp_served counts requests the handler served.
+int (*dp_sampling)(int);
+_Atomic int dp_served;
+#endif
 
 static void urge(int sig, siginfo_t *info, void *uc) {
     int saved = errno;
@@ -688,6 +694,9 @@ static void urge(int sig, siginfo_t *info, void *uc) {
         atomic_compare_exchange_strong(&urge_state, &state, (state & ~3u) | BUSY)) {
         mcontext_t *m = &((ucontext_t *)uc)->uc_mcontext;
         urge_count = walk(urge_frames, urge_pipe, strip(m->pc), strip(m->regs[30]), m->regs[29], m->sp);
+#ifdef DP_TEST
+        atomic_fetch_add(&dp_served, 1);
+#endif
         atomic_store(&urge_state, (state & ~3u) | DONE);
     } else if (urge_previous.sa_handler != SIG_DFL && urge_previous.sa_handler != SIG_IGN) {
         if (urge_previous.sa_flags & SA_SIGINFO) urge_previous.sa_sigaction(sig, info, uc);
@@ -785,20 +794,34 @@ void dp_set_main(void) {
     atomic_store(&main_tid, (int)syscall(SYS_gettid));
 }
 
+static int sample_main(char *out, int cap);
+
 // Samples the main thread from another thread: the crash record without signal, code and
-// fault, with the maps the parser keeps. Returns its length, or 0 with no sample.
+// fault, with the maps the parser keeps. Returns its length, or 0 with no sample, also while
+// another call samples.
 int dp_sample_main(char *out, int cap) {
+    if (atomic_exchange(&sampling, 1)) return 0;
+    int length = sample_main(out, cap);
+    atomic_store(&sampling, 0);
+    return length;
+}
+
+static int sample_main(char *out, int cap) {
     int tid = atomic_load(&main_tid);
     if (!out || cap <= 0 || !atomic_load(&urge_held) || !tid || tid == syscall(SYS_gettid) || !urge_ours())
         return 0;
     if (traced()) return 0;
     unsigned state = atomic_load(&urge_state);
-    // Another request is in flight, or a late handler still writes the frames.
+    // A late handler still writes the frames of a request that timed out.
     if ((state & 3) == REQUESTED || (state & 3) == BUSY) return 0;
     unsigned request = (state & ~3u) + 4;
     if (!atomic_compare_exchange_strong(&urge_state, &state, request | REQUESTED)) return 0;
     struct timespec start, now, tick = {0, 500000};
     clock_gettime(CLOCK_MONOTONIC, &start);
+#ifdef DP_TEST
+    if (dp_sampling && dp_sampling(0)) {
+    } else
+#endif
     if (syscall(SYS_tgkill, getpid(), tid, SIGURG)) {
         state = request | REQUESTED;
         atomic_compare_exchange_strong(&urge_state, &state, request | IDLE);
@@ -814,6 +837,9 @@ int dp_sample_main(char *out, int cap) {
         }
         nanosleep(&tick, NULL);
     }
+#ifdef DP_TEST
+    if (dp_sampling) dp_sampling(1);
+#endif
     uintptr_t found[MAX_FRAMES];
     unsigned count = urge_count < MAX_FRAMES ? urge_count : MAX_FRAMES;
     memcpy(found, urge_frames, count * sizeof(*found));

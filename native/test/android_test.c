@@ -26,6 +26,8 @@ void dp_set_main(void);
 int dp_sample_main(char *, int);
 long long dp_inode(const char *);
 extern int dp_fault;
+extern int (*dp_sampling)(int);
+extern _Atomic int dp_served;
 uintptr_t dp_strip(uintptr_t);
 
 __attribute__((noinline)) void crash_c(void) { *(volatile int *)0 = 1; }
@@ -35,9 +37,9 @@ __attribute__((noinline)) void crash_a(void) { crash_b(); }
 enum scenario {
     WALK, WORKER, ABORT_CASE, TRAP, PREVIOUS, CHAIN, REPLACE, LEAVE, RESTORE, FAULT, BAD_FP, BOTH,
     STACK_KEPT, STACK_ADDED, FORMAT, CONTEXT_MAX, CONTEXT_BIG, INSTALL_FAILS, INODE, PAC,
-    REINSTALL, REINSTALL_ABORT, REINSTALL_RESTORED, SAMPLE_SPIN, SAMPLE_BLOCKED, SAMPLE_FOREIGN_BEFORE,
+    REINSTALL, REINSTALL_ABORT, REINSTALL_RESTORED, DEEP, SAMPLE_SPIN, SAMPLE_BLOCKED, SAMPLE_FOREIGN_BEFORE,
     SAMPLE_FOREIGN_AFTER, SAMPLE_RESTORE, SAMPLE_UNSOLICITED, SAMPLE_STRESS, SAMPLE_NO_MAIN, SAMPLE_TRACED,
-    SAMPLE_SMALL, COUNT
+    SAMPLE_SMALL, SAMPLE_DEEP, SAMPLE_NESTED, SAMPLE_TIMEOUT, COUNT
 };
 static const char *names[] = {
     "main-thread fault", "worker fault", "abort", "trap", "previous handler runs", "later handler chains",
@@ -46,10 +48,12 @@ static const char *names[] = {
     "alt stack added only when missing", "record format", "context of 12 KiB", "context over 12 KiB",
     "failed install leaves nothing", "inode", "pac", "reinstall under a later handler",
     "reinstall under a later handler, abort", "reinstall after a later handler restored ours",
+    "deep recursion keeps 100 frames",
     "sample a spinning thread", "sample a blocked thread", "sample under an earlier SIGURG handler",
     "sample after a later SIGURG handler", "uninstall restores the SIGURG action", "unsolicited SIGURG",
     "200 samples at 5 ms", "sample without a main thread or from it", "sample while traced",
-    "sample larger than the buffer"};
+    "sample larger than the buffer", "sample of a deep recursion keeps 100 frames",
+    "second sampler while one runs", "sample times out on a blocked SIGURG"};
 _Static_assert(sizeof(names) / sizeof(*names) == COUNT, "one name per case");
 
 static int marker;
@@ -99,6 +103,14 @@ static void *worker(void *unused) {
 static int same_handler(int sig, void (*fn)(int)) {
     struct sigaction current;
     return !sigaction(sig, NULL, &current) && current.sa_handler == fn;
+}
+
+static atomic_int deep_sink;
+
+__attribute__((noinline)) void deep(int n, void (*leaf)(void)) {
+    if (n) deep(n - 1, leaf);
+    else leaf();
+    atomic_fetch_add(&deep_sink, 1);
 }
 
 static void child(void) {
@@ -187,6 +199,7 @@ static void child(void) {
                          : : "r"(hole) : "x9", "memory");
         __builtin_unreachable();
     }
+    if (scenario == DEEP) deep(150, crash_a);
     crash_a();
     _exit(3);
 }
@@ -239,6 +252,8 @@ static int digits(const char *p, const char *end) {
 }
 
 // The order and syntax AndroidRecord.cs reads. Returns the context length, or -1.
+static int frame_count;
+
 static long fields(pid_t pid, int sig, int *tid) {
     const char *keys[] = {"pid ", "tid ", "signal ", "code ", "fault 0x", "time ", "context "};
     long values[7];
@@ -261,6 +276,7 @@ static long fields(pid_t pid, int sig, int *tid) {
         if (!end || strncmp(p, "frame 0x", 8) || !hex(p + 8, end)) return -1;
     }
     if (!frames || frames > 100) return -1;
+    frame_count = frames;
     *tid = values[1];
     return values[6];
 }
@@ -272,8 +288,49 @@ static atomic_int target, stop_target, foreign_hits, blocked_word, blocked_resul
 static atomic_long slept_ms = -1;
 static char sample[1 << 20];
 
+// Things the sampled thread does to itself on request, from inside spin_c.
+enum { UNBLOCK = 1, KILL, FORGE };
+static atomic_int action, acted;
+static long forge_result = -1;
+
+__attribute__((noinline)) static void act(int what) {
+    if (what == UNBLOCK) {
+        sigset_t set;
+        sigemptyset(&set);
+        sigaddset(&set, SIGURG);
+        pthread_sigmask(SIG_UNBLOCK, &set, NULL);
+    } else if (what == KILL) {
+        // Process-directed; the sampler blocks SIGURG while it asks, so only this thread takes it.
+        kill(getpid(), SIGURG);
+    } else if (what == FORGE) {
+        // SI_TKILL with another sender's pid. The kernel allows that only to the caller's own thread.
+        siginfo_t info;
+        memset(&info, 0, sizeof(info));
+        info.si_signo = SIGURG;
+        info.si_code = SI_TKILL;
+        info.si_pid = getpid() + 1;
+        info.si_uid = getuid();
+        forge_result = syscall(SYS_rt_tgsigqueueinfo, getpid(), syscall(SYS_gettid), SIGURG, &info);
+    }
+}
+
 __attribute__((noinline)) void spin_c(void) {
-    while (!atomic_load(&stop_target)) {}
+    while (!atomic_load(&stop_target)) {
+        int what = atomic_load(&action);
+        if (what && !atomic_load(&acted)) {
+            act(what);
+            atomic_store(&acted, 1);
+        }
+    }
+}
+
+// Runs an action on the sampled thread and waits until it returned (and any signal it raised
+// was handled there).
+static void ask(int what) {
+    atomic_store(&acted, 0);
+    atomic_store(&action, what);
+    while (!atomic_load(&acted)) usleep(100);
+    atomic_store(&action, 0);
 }
 __attribute__((noinline)) void spin_b(void) { spin_c(); }
 __attribute__((noinline)) void spin_a(void) { spin_b(); }
@@ -283,6 +340,50 @@ static void *spinner(void *unused) {
     atomic_store(&target, (int)syscall(SYS_gettid));
     spin_a();
     return unused;
+}
+
+static void *masked_spinner(void *unused) {
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGURG);
+    pthread_sigmask(SIG_BLOCK, &set, NULL);
+    return spinner(unused);
+}
+
+static void *deep_spinner(void *unused) {
+    dp_set_main();
+    atomic_store(&target, (int)syscall(SYS_gettid));
+    deep(150, spin_a);
+    return unused;
+}
+
+// dp_sampling: stage 0 runs with a request pending, before the signal; nonzero skips the
+// signal. Stage 1 runs after the handler finished, before the frames are copied.
+static atomic_int hook_mode, nested_result = -1;
+enum { HOOK_NONE, HOOK_KILL, HOOK_OTHER_THREAD, HOOK_FORGE, HOOK_NESTED };
+static char nested[1 << 16];
+
+static int hook(int stage) {
+    int mode = atomic_load(&hook_mode);
+    if (stage == 1) {
+        // Once: a nested call that got through would come back here.
+        if (mode == HOOK_NESTED && atomic_exchange(&hook_mode, HOOK_NONE) == HOOK_NESTED)
+            atomic_store(&nested_result, dp_sample_main(nested, sizeof(nested)));
+        return 0;
+    }
+    if (mode == HOOK_KILL) {
+        // The kernel offers a process-directed signal to the thread-group leader first: this one.
+        sigset_t set, old;
+        sigemptyset(&set);
+        sigaddset(&set, SIGURG);
+        pthread_sigmask(SIG_BLOCK, &set, &old);
+        ask(KILL);
+        pthread_sigmask(SIG_SETMASK, &old, NULL);
+    }
+    else if (mode == HOOK_FORGE) ask(FORGE);
+    else if (mode == HOOK_OTHER_THREAD) syscall(SYS_tgkill, getpid(), syscall(SYS_gettid), SIGURG);
+    else return 0;
+    return 1;
 }
 
 static long now_ms(void) {
@@ -506,7 +607,26 @@ static void sampler(enum scenario which) {
         EXPECT(31, atomic_load(&slept_ms) >= 300 && atomic_load(&slept_ms) < 1000 && atomic_load(&blocked_result) == 0);
         _exit(0);
     }
-    pthread_t thread = start(spinner);
+    pthread_t thread = start(which == SAMPLE_DEEP ? deep_spinner : which == SAMPLE_TIMEOUT ? masked_spinner : spinner);
+    if (which == SAMPLE_DEEP) {
+        uintptr_t frames[100];
+        int n = dp_sample_main(sample, sizeof(sample));
+        keep(n);
+        EXPECT(2, parse_sample(sample, n, atomic_load(&target), frames) == 100 && sample_ok(n, spins));
+    }
+    if (which == SAMPLE_TIMEOUT) {
+        long begin = now_ms();
+        int n = dp_sample_main(sample, sizeof(sample));
+        long took = now_ms() - begin;
+        printf("  timed out after %ld ms\n", took);
+        EXPECT(2, n == 0 && took >= 200 && took < 400 && atomic_load(&dp_served) == 0);
+        // The late delivery finds no request and serves nothing; the next sample is fresh.
+        ask(UNBLOCK);
+        EXPECT(3, atomic_load(&dp_served) == 0);
+        n = dp_sample_main(sample, sizeof(sample));
+        keep(n);
+        EXPECT(4, sample_ok(n, spins) && atomic_load(&dp_served) == 1);
+    }
     if (which == SAMPLE_SPIN) {
         int n = dp_sample_main(sample, sizeof(sample));
         keep(n);
@@ -539,6 +659,34 @@ static void sampler(enum scenario which) {
         EXPECT(2, sample_ok(n, spins));
         for (int i = 0; i < 50; i++) syscall(SYS_tgkill, getpid(), atomic_load(&target), SIGURG);
         usleep(20000);
+        n = dp_sample_main(sample, sizeof(sample));
+        EXPECT(3, sample_ok(n, spins));
+        // With a request pending, a SIGURG that is not the sampler's tgkill to the main thread
+        // serves nothing: the request times out. kill() from the main thread (code), tgkill to
+        // another thread (thread), and SI_TKILL forged with another pid (sender).
+        dp_sampling = hook;
+        for (int mode = HOOK_KILL; mode <= HOOK_FORGE; mode++) {
+            atomic_store(&hook_mode, mode);
+            int served = atomic_load(&dp_served);
+            long begin = now_ms();
+            n = dp_sample_main(sample, sizeof(sample));
+            long took = now_ms() - begin;
+            EXPECT(10 * mode, n == 0 && took >= 200 && took < 1000 && atomic_load(&dp_served) == served);
+            atomic_store(&hook_mode, HOOK_NONE);
+            n = dp_sample_main(sample, sizeof(sample));
+            EXPECT(10 * mode + 1, sample_ok(n, spins) && atomic_load(&dp_served) == served + 1);
+        }
+        EXPECT(40, forge_result == 0);
+        dp_sampling = NULL;
+    }
+    if (which == SAMPLE_NESTED) {
+        // A second caller while the first copies the frames gets nothing.
+        dp_sampling = hook;
+        atomic_store(&hook_mode, HOOK_NESTED);
+        int n = dp_sample_main(sample, sizeof(sample));
+        keep(n);
+        EXPECT(2, sample_ok(n, spins) && atomic_load(&nested_result) == 0);
+        dp_sampling = NULL;
         n = dp_sample_main(sample, sizeof(sample));
         EXPECT(3, sample_ok(n, spins));
     }
@@ -632,6 +780,7 @@ static int test(enum scenario which) {
         return context == 12 * 1024 && bytes && strspn(bytes + 15, "x") == 12 * 1024 && bytes[15 + 12 * 1024] == '\n';
     }
     if (which == CONTEXT_BIG) return context == 0 && strstr(data, "\ncontext 0\n\nframe 0x");
+    if (which == DEEP) return frame_count == 100;
     if (which != WALK) return 1;
     const char *expected[] = {"crash_c", "crash_b", "crash_a"};
     char *line = data;
