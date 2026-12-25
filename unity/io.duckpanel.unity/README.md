@@ -287,9 +287,10 @@ them apart.
 
 To take the stack, the SDK sends `SIGURG` to the main thread after
 `HangErrorMs`, at most once per hang. It skips this if the game already
-handles `SIGURG`, and under a debugger. The signal can make a native
-`nanosleep` call return early if the caller doesn't retry. `Thread.Sleep`
-and `Monitor.Wait` are not cut short.
+handles `SIGURG`, and under a debugger. In native code on the main thread,
+the signal can make a sleep or a wait with a timeout, such as `nanosleep` or
+`poll`, return early with `EINTR`. Code that retries on `EINTR` is not
+affected. `Thread.Sleep` and `Monitor.Wait` are not cut short.
 
 ## Readable native crashes
 
