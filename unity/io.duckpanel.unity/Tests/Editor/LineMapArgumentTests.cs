@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using Duckpanel.Unity.Editor;
 using NUnit.Framework;
 using UnityEditor;
+using UnityEditor.Build;
+using UnityEngine;
 
 namespace Duckpanel.Unity.Tests
 {
@@ -62,6 +64,67 @@ namespace Duckpanel.Unity.Tests
             Assert.False(map.Apply("a", true));
             Assert.False(map.Pending);
             Assert.Zero(writes);
+        }
+
+        [Test]
+        public void ConsecutiveEnabledBuildsRestoreAndReapply()
+        {
+            args = "--developer";
+            Assert.True(map.Apply("first", true));
+            Assert.True(map.Apply("second", true));
+            Assert.AreEqual(3, writes);
+            Assert.AreEqual("--developer --emit-source-mapping", args);
+            map.Restore();
+            Assert.AreEqual("--developer", args);
+            Assert.False(map.Pending);
+            Assert.IsEmpty(warnings);
+        }
+
+        [Test]
+        public void PreprocessRestoresBeforeProjectSettingsSave()
+        {
+            var hook = new LineMapBuild();
+            var argument = LineMapBuild.Argument;
+            Assert.False(argument.Pending);
+            try
+            {
+                PlayerSettings.SetAdditionalIl2CppArgs("--developer");
+                Assert.True(argument.Apply("failed", true));
+                Assert.AreEqual(int.MinValue, hook.callbackOrder);
+                ((IPreprocessBuildWithReport)hook).OnPreprocessBuild(null);
+                Assert.AreEqual("--developer", PlayerSettings.GetAdditionalIl2CppArgs());
+                Assert.False(argument.Pending);
+            }
+            finally
+            {
+                argument.Restore();
+            }
+        }
+
+        [TestCase(BuildTarget.StandaloneOSX, ScriptingImplementation.IL2CPP, false, true)]
+        [TestCase(BuildTarget.iOS, ScriptingImplementation.IL2CPP, false, true)]
+        [TestCase(BuildTarget.Android, ScriptingImplementation.IL2CPP, false, true)]
+        [TestCase(BuildTarget.StandaloneWindows64, ScriptingImplementation.IL2CPP, false, false)]
+        [TestCase(BuildTarget.StandaloneOSX, ScriptingImplementation.Mono2x, false, false)]
+        [TestCase(BuildTarget.Android, ScriptingImplementation.IL2CPP, true, false)]
+        public void NeedsMappingForTarget(BuildTarget target, ScriptingImplementation backend,
+            bool methodFileLineNumber, bool expected)
+        {
+            Assert.AreEqual(expected, LineMapBuild.NeedsMapping(target, _ => backend, _ => methodFileLineNumber));
+        }
+
+        [Test]
+        public void MacServerUsesServerSettings()
+        {
+            Assert.True(LineMapBuild.NeedsMapping(BuildTarget.StandaloneOSX, named =>
+            {
+                Assert.AreEqual(NamedBuildTarget.Server, named);
+                return ScriptingImplementation.IL2CPP;
+            }, named =>
+            {
+                Assert.AreEqual(NamedBuildTarget.Server, named);
+                return false;
+            }, true));
         }
 
         [Test]

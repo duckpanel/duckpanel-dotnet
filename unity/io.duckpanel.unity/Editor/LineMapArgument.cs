@@ -90,7 +90,7 @@ namespace Duckpanel.Unity.Editor
     }
 
     [InitializeOnLoad]
-    internal sealed class LineMapBuild : IUnityLinkerProcessor, IPostprocessBuildWithReport
+    internal sealed class LineMapBuild : IUnityLinkerProcessor, IPreprocessBuildWithReport, IPostprocessBuildWithReport
     {
         internal static LineMapArgument Argument => new LineMapArgument(
             PlayerSettings.GetAdditionalIl2CppArgs, PlayerSettings.SetAdditionalIl2CppArgs,
@@ -110,27 +110,35 @@ namespace Duckpanel.Unity.Editor
             else if (Argument.Pending) EditorApplication.delayCall += RestoreWhenIdle;
         }
 
-        static bool NeedsMapping(BuildTarget target)
+        internal static bool NeedsMapping(BuildTarget target, Func<NamedBuildTarget, ScriptingImplementation> backend,
+            Func<NamedBuildTarget, bool> hasFileLines, bool server = false)
         {
             if (target != BuildTarget.StandaloneOSX && target != BuildTarget.iOS && target != BuildTarget.Android)
                 return false;
-            var group = BuildPipeline.GetBuildTargetGroup(target);
-            var named = NamedBuildTarget.FromBuildTargetGroup(group);
-#if UNITY_2022_1_OR_NEWER
-            if (PlayerSettings.GetScriptingBackend(named) != ScriptingImplementation.IL2CPP) return false;
-            return PlayerSettings.GetIl2CppStacktraceInformation(named) != Il2CppStacktraceInformation.MethodFileLineNumber;
+            var named = target == BuildTarget.StandaloneOSX && server
+                ? NamedBuildTarget.Server
+                : NamedBuildTarget.FromBuildTargetGroup(BuildPipeline.GetBuildTargetGroup(target));
+            return backend(named) == ScriptingImplementation.IL2CPP && !hasFileLines(named);
+        }
+
+        static bool HasFileLines(NamedBuildTarget named)
+        {
+#if UNITY_2023_1_OR_NEWER
+            return PlayerSettings.GetIl2CppStacktraceInformation(named) == Il2CppStacktraceInformation.MethodFileLineNumber;
 #else
-            if (PlayerSettings.GetScriptingBackend(group) != ScriptingImplementation.IL2CPP) return false;
             const string method = "GetIl2CppStacktraceInformation";
             var getter = typeof(PlayerSettings).GetMethod(method, new[] { typeof(NamedBuildTarget) })
                 ?? typeof(PlayerSettings).GetMethod(method, new[] { typeof(BuildTargetGroup) });
-            if (getter == null) return true;
-            object key = getter.GetParameters()[0].ParameterType == typeof(NamedBuildTarget) ? (object)named : group;
-            return getter.Invoke(null, new[] { key }).ToString() != "MethodFileLineNumber";
+            if (getter == null) return false;
+            object key = getter.GetParameters()[0].ParameterType == typeof(NamedBuildTarget) ? (object)named : named.ToBuildTargetGroup();
+            return getter.Invoke(null, new[] { key }).ToString() == "MethodFileLineNumber";
 #endif
         }
 
-        public int callbackOrder => 0;
+        public int callbackOrder => int.MinValue;
+
+        // A failed build can leave the flag in memory until Unity saves settings after preprocess.
+        public void OnPreprocessBuild(BuildReport report) => Argument.Restore();
         public void OnBeforeRun(BuildReport report, UnityLinkerBuildPipelineData data) { }
         public void OnAfterRun(BuildReport report, UnityLinkerBuildPipelineData data) { }
         public void OnPostprocessBuild(BuildReport report) => Argument.Restore();
@@ -140,7 +148,9 @@ namespace Duckpanel.Unity.Editor
             var summary = report.summary;
             var id = summary.buildStartedAt.Ticks.ToString(CultureInfo.InvariantCulture);
             if (Argument.Apply(id, LineMapArgument.Enabled(Environment.GetEnvironmentVariable, Application.unityVersion)
-                && NeedsMapping(summary.platform)))
+                && NeedsMapping(summary.platform, PlayerSettings.GetScriptingBackend, HasFileLines,
+                    summary.platform == BuildTarget.StandaloneOSX &&
+                    EditorUserBuildSettings.standaloneBuildSubtarget == StandaloneBuildSubtarget.Server)))
             {
                 EditorApplication.delayCall += RestoreWhenIdle;
                 Debug.Log("duckpanel: IL2CPP line map on (--emit-source-mapping added for this build)");
