@@ -200,7 +200,7 @@ public sealed partial class DuckpanelClient
         catch (Exception) { Warn("duckpanel: cannot clear crash context"); }
     }
 
-    private NativeStack? ReadPrevious(int previousPid)
+    private NativeStack? ReadPrevious(int? previousPid)
     {
         try
         {
@@ -234,7 +234,7 @@ public sealed partial class DuckpanelClient
         capturing = true;
         try
         {
-            var crash = ReadPrevious(previous?.Pid ?? 0);
+            var crash = ReadPrevious(processId == null ? null : previous?.Pid ?? 0);
             if (crash is not { Signal: not null, Void: false } && previous is { } last &&
                 ReadNative("crash-mark") == last.Pid.ToString(CultureInfo.InvariantCulture)) return;
             var exit = previous is { } run ? ReadExit(run.Pid, run.Start) : null;

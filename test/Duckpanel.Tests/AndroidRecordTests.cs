@@ -63,6 +63,19 @@ public sealed partial class DeliveryTests
         Assert.Equal("0x1000", JsonSerializer.SerializeToElement(crash.Modules)[0].GetProperty("base").GetString());
     }
 
+    [Fact]
+    public async Task AndroidRecordRecoveryWithoutProcessId()
+    {
+        File.WriteAllText(Previous, AndroidHeader + AndroidFrames + AndroidMaps);
+        await LaunchExit(null);
+        var props = Props(Assert.Single(Events()));
+        Assert.Equal("signal", props.GetProperty("$mechanism").GetString());
+        Assert.Equal("SIGSEGV", props.GetProperty("$error_type").GetString());
+
+        await LaunchExit(null);
+        Assert.Single(Events());
+    }
+
     [Theory]
     [InlineData(41, 9, true)]
     [InlineData(42, 9, true)]

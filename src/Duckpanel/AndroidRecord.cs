@@ -33,7 +33,7 @@ internal sealed partial class NativeStack
         };
     }
 
-    internal static NativeStack? ReadRecord(byte[] data, Func<string, long?>? inode, string root, int previousPid)
+    internal static NativeStack? ReadRecord(byte[] data, Func<string, long?>? inode, string root, int? previousPid)
     {
         try
         {

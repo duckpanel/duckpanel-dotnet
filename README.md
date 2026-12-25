@@ -200,12 +200,15 @@ Native capture does not yet support Windows or Linux.
 
 Android players support native crashes with IL2CPP on arm64. Mono on Android
 is unsupported. On the next launch, the SDK builds one report per crash.
+The SDK does not report crashes that happen before you call `Init`.
 On Android 12 and later, it uses Android's crash record (the tombstone).
 On older versions, or if Android has no usable record, it uses the record
 saved by the SDK's own crash handler.
 
-Each address is relative to its library and includes the library's build ID
-when available. Only `libil2cpp.so` and other `.so` files your game ships
+The report includes absolute addresses and each library's base address so
+the server can calculate the offset within the library. It also includes
+the library's build ID when available.
+Only `libil2cpp.so` and other `.so` files your game ships
 count as app code. Unity engine and system libraries are excluded.
 
 Android testing covered only the Android 17 (API 37) arm64 emulator.
