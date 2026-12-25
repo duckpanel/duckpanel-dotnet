@@ -227,7 +227,11 @@ is unsupported. On the next launch, the SDK builds one report per crash.
 The SDK does not report crashes that happen before you call `Init`.
 On Android 12 and later, it uses Android's crash record (the tombstone).
 On older versions, or if Android has no usable record, it uses the record
-saved by the SDK's own crash handler.
+saved by the SDK's own crash handler. Below Android 12, that record has
+shorter stacks for crashes on worker threads, and an abort shows `Abort` as
+its message. The text a game passes to the abort appears on Android 12 and
+later. If the SDK's handler saved nothing, Android 11 still gives one report
+from its exit record, without a stack.
 
 The report includes absolute addresses and each library's base address so
 the server can calculate the offset within the library. It also includes
@@ -235,10 +239,10 @@ the library's build ID when available.
 Only `libil2cpp.so` and other `.so` files your game ships
 count as app code. Unity engine and system libraries are excluded.
 
-Android testing covered only the Android 17 (API 37) arm64 emulator.
-We forced the SDK to use its own handler's record on Android 17.
-We haven't tested on physical devices or on an Android 11 or earlier
-system image. We couldn't verify ANR or low-memory exits on the emulator.
+Android testing covered only two arm64 emulators: Android 11 (API 30) and
+Android 17 (API 37). We haven't tested on physical devices, on Android 12
+to 16, or on versions older than Android 11. We couldn't verify ANR or
+low-memory exits on the emulators.
 
 iOS is tested in the simulator only, not yet on a device.
 iOS players store pending reports under `Application.persistentDataPath`,
