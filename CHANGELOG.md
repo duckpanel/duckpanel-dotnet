@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Notable** — Unity players on Android, iOS, tvOS and macOS now get a
+  default release. Errors that previously had no release now carry one.
+  Release-based views and regressions may split from earlier builds.
+- Ordinary and performance events now include the release when available
+  and the environment outside production. The Unity Editor and development
+  builds now tag both with `$environment: development` by default.
+- `Group` remembers accounts across launches and adds `$groups` to ordinary
+  events and errors. Use `Group` with properties to send `$group_set`.
+- Ordinary events now include the current screen after `Screen`. The first
+  event of each session carries `$session_start`.
+- `Track` and `Register` now warn and drop reserved session, group, referrer
+  and UTM properties. `Track("$group_set")` is refused.
 - Android builds no longer re-upload an IL2CPP line map the server already has.
 - Reports sent on a later launch now use only the earlier run's release, app
   version, environment, session, screen and breadcrumbs. Missing values are

@@ -98,6 +98,50 @@ missing from the snapshot. It ignores a torn final line and trims it before
 the next append. The SDK doesn't call `fsync`, so a power cut may lose about
 100 ms of tracked events.
 
+## Releases
+
+Plain .NET has no default release. The `Release` option always wins.
+When a release is available, ordinary events, performance events and errors
+carry `$release`. Errors always include `$environment`. Other events include
+it only when `Environment` differs from `production`.
+
+At build time the Unity package stamps `<Version> (<build number>)` from
+Player Settings. It uses Bundle Version Code on Android and Build number
+on iOS, tvOS and macOS. Windows, Linux, WebGL and Editor Play Mode have
+no default release. Set `Release` to supply one. WebGL capture is currently
+disabled.
+
+Do not commit `Assets/DuckpanelGeneratedRelease`. The package removes this
+temporary folder after the build. If a batch-mode build fails, the Editor
+removes it the next time it opens.
+
+## Groups
+
+Use `Group(type, id, properties)` to associate events with an account.
+
+```csharp
+client.Group("team", "team_42", new { plan = "pro" });
+```
+
+Use 1–40 characters from `a-z`, `0-9` and `_` for the type and 1–255 characters
+for the ID. The SDK remembers one ID per type across launches, up to five
+types. It includes `$groups` on ordinary events and errors and omits it from
+performance events.
+
+Properties are optional. Supplying them sends a `$group_set` event.
+`Track("$group_set")` is refused. Call `Group(type, null)` to forget one
+type or `Reset()` to forget all groups. The SDK ignores `Group` while opted out.
+
+## Event properties
+
+After `client.Screen("Checkout")`, every ordinary event carries the current
+screen as `$screen_name`. The first event queued in each session carries
+`$session_start`.
+
+The SDK warns and drops reserved properties passed to `Track` or `Register`.
+These are `$session_start`, `$groups`, `$referrer_host` and the `$utm_*` fields
+`$utm_source`, `$utm_medium`, `$utm_campaign`, `$utm_term` and `$utm_content`.
+
 ## Event lifetime
 
 Set `DuckpanelOptions.Ttl` to `new { months = 1 }` for a one-month default.
