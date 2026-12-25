@@ -381,8 +381,9 @@ about 4 MB. Shipped sizes were effectively unchanged in our tests. The macOS
 and iOS apps stayed the same size and the APK grew by 8 bytes.
 
 IL2CPP writes `Symbols/LineNumberMappings.json`. Duckpanel uploads a map
-only when it enabled source mapping for this build or the project already
-sets `--emit-source-mapping`.
+only when it enabled source mapping for this build, the project already
+sets `--emit-source-mapping`, or IL2CPP stack traces already include files
+and lines (IL2CPP writes the map for those builds too).
 
 - On macOS, the Editor uploads it once per `GameAssembly.dylib` UUID.
 - On Android, it uploads it once per `libil2cpp.so` build ID (one per ABI)
@@ -399,7 +400,7 @@ or 503 logs a warning and stops uploads for that run.
 #### Exported Gradle projects and CI without the Editor upload step
 
 Gradle exports use the same flag. The CLI reminder includes the map path
-when the file exists and map uploads are enabled. The CLI has no line map
+when this build generated the map and map uploads are enabled. The CLI has no line map
 option yet. Upload native symbols as usual, then use the map from that build.
 
 Set `map` to the file path and repeat the following for each lowercase `id`.

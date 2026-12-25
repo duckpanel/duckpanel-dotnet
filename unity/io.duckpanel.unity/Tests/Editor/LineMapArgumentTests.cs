@@ -149,6 +149,18 @@ namespace Duckpanel.Unity.Tests
             Assert.AreEqual(expected, LineMapBuild.NeedsMapping(target, _ => backend, _ => methodFileLineNumber));
         }
 
+        [TestCase(BuildTarget.StandaloneOSX, ScriptingImplementation.IL2CPP, true, true)]
+        [TestCase(BuildTarget.iOS, ScriptingImplementation.IL2CPP, true, true)]
+        [TestCase(BuildTarget.Android, ScriptingImplementation.IL2CPP, true, true)]
+        [TestCase(BuildTarget.Android, ScriptingImplementation.IL2CPP, false, false)]
+        [TestCase(BuildTarget.StandaloneOSX, ScriptingImplementation.Mono2x, true, false)]
+        [TestCase(BuildTarget.StandaloneWindows64, ScriptingImplementation.IL2CPP, true, false)]
+        public void FileLineStackTracesCountAsMapped(BuildTarget target, ScriptingImplementation backend,
+            bool methodFileLineNumber, bool expected)
+        {
+            Assert.AreEqual(expected, LineMapBuild.MappedBySettings(target, _ => backend, _ => methodFileLineNumber));
+        }
+
         [Test]
         public void MacServerUsesServerSettings()
         {

@@ -141,11 +141,14 @@ namespace Duckpanel.Unity.Editor
         {
             if (target != BuildTarget.StandaloneOSX && target != BuildTarget.iOS && target != BuildTarget.Android)
                 return false;
-            var named = target == BuildTarget.StandaloneOSX && server
-                ? NamedBuildTarget.Server
-                : NamedBuildTarget.FromBuildTargetGroup(BuildPipeline.GetBuildTargetGroup(target));
+            var named = Named(target, server);
             return backend(named) == ScriptingImplementation.IL2CPP && !hasFileLines(named);
         }
+
+        static NamedBuildTarget Named(BuildTarget target, bool server) =>
+            target == BuildTarget.StandaloneOSX && server
+                ? NamedBuildTarget.Server
+                : NamedBuildTarget.FromBuildTargetGroup(BuildPipeline.GetBuildTargetGroup(target));
 
         static bool HasFileLines(NamedBuildTarget named)
         {
@@ -170,8 +173,28 @@ namespace Duckpanel.Unity.Editor
             Argument.Guard(() => SessionState.EraseString("Duckpanel.LineMap.Mapped"));
         }
 
-        internal static bool Mapped(BuildReport report) =>
-            Argument.Mapped(report.summary.buildStartedAt.Ticks.ToString(CultureInfo.InvariantCulture));
+        internal static bool Mapped(BuildReport report)
+        {
+            var summary = report.summary;
+            if (Argument.Mapped(summary.buildStartedAt.Ticks.ToString(CultureInfo.InvariantCulture))) return true;
+            try
+            {
+                return MappedBySettings(summary.platform, PlayerSettings.GetScriptingBackend, HasFileLines,
+                    summary.platform == BuildTarget.StandaloneOSX &&
+                    EditorUserBuildSettings.standaloneBuildSubtarget == StandaloneBuildSubtarget.Server);
+            }
+            catch { return false; }
+        }
+
+        // IL2CPP writes the map by itself when stack traces already include files and lines.
+        internal static bool MappedBySettings(BuildTarget target, Func<NamedBuildTarget, ScriptingImplementation> backend,
+            Func<NamedBuildTarget, bool> hasFileLines, bool server = false)
+        {
+            if (target != BuildTarget.StandaloneOSX && target != BuildTarget.iOS && target != BuildTarget.Android)
+                return false;
+            var named = Named(target, server);
+            return backend(named) == ScriptingImplementation.IL2CPP && hasFileLines(named);
+        }
 
         public void OnBeforeRun(BuildReport report, UnityLinkerBuildPipelineData data) { }
         public void OnAfterRun(BuildReport report, UnityLinkerBuildPipelineData data) { }
