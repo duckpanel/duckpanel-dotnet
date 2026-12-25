@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- IL2CPP line maps add C# files and lines to crash and hang reports. With
+  symbol uploads enabled, map generation defaults to on in Unity 6 and newer.
+  Set `DUCKPANEL_UPLOAD_LINE_MAP=true` to opt in on older versions. Turning
+  the flag on or off recompiles all IL2CPP C++ once per machine. Tested on
+  macOS arm64, the Android 17 (API 37) arm64 emulator and the iOS 27 simulator.
 - Reports sent on a later launch now use only the earlier run's release, app
   version, session, screen and breadcrumbs. Missing values are left out.
   If no breadcrumbs were saved, the report sends an empty list.

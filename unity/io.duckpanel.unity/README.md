@@ -321,7 +321,8 @@ The build step uses the same `DUCKPANEL_UPLOAD_TOKEN`, `DUCKPANEL_URL` and
 `DUCKPANEL_UPLOAD_SYMBOLS` settings as on macOS. With uploads enabled,
 it uploads the libraries from the zip by build ID after an Android build.
 If the zip is missing, it warns once and names the **Debug Symbols** setting.
-It never changes your build settings.
+Duckpanel leaves **Debug Symbols** alone. When the line map is on, it changes
+the IL2CPP arguments for one build and then restores them.
 
 For exported Gradle projects or CI builds, upload symbols with the Duckpanel CLI.
 When you export a Gradle project with uploads enabled, the build step prints
@@ -342,7 +343,7 @@ named **Upload dSYMs to duckpanel** to the `Unity-iPhone` target. It copies
   private temporary file that the script deletes when it exits.
 - `DUCKPANEL_UPLOAD_SYMBOLS=false` turns the upload off both when Unity builds and when Xcode builds.
 - Without a token in Xcode's environment, the phase logs one line and uploads nothing.
-- The phase only sends dSYMs to its URL and never fails the build.
+- The phase sends dSYMs and the optional line map to its URL and never fails the build.
 - Uploads have been tested only over HTTP to a local server, not yet over HTTPS.
 - Debug configurations usually create no dSYMs. Upload from Release builds.
 - Building again into the same Xcode project keeps the existing phase and its URL.
@@ -350,6 +351,86 @@ named **Upload dSYMs to duckpanel** to the `Unity-iPhone` target. It copies
 - The phase does not work when **User Script Sandboxing** is on. Turn it off for the
   `Unity-iPhone` target, or upload with the duckpanel CLI.
 - To remove the upload, delete the phase in Xcode, or set `DUCKPANEL_UPLOAD_SYMBOLS=false`.
+
+### C# file and line numbers (IL2CPP)
+
+With a line map, game frames in crash and hang reports look like
+`Type.Method (Assets/File.cs:line)`. Issues regroup once when the first map
+arrives for an app because C# names replace C++ names.
+
+With symbol uploads enabled, Unity 6 (6000.0) and newer generate the map
+by default. On Unity 2021.3 and 2022.3, set `DUCKPANEL_UPLOAD_LINE_MAP=true`
+to opt in. Both versions are untested. Without a token, Duckpanel adds no
+flag and uploads nothing. Set `DUCKPANEL_UPLOAD_LINE_MAP=false` in both the
+Unity and Xcode environments to disable the feature in both steps.
+
+On macOS, Android and iOS, Duckpanel adds `--emit-source-mapping` to the
+additional IL2CPP arguments in Player Settings for one build. It skips this
+if the flag is present or IL2CPP stack traces already include files and lines.
+Look for `duckpanel: IL2CPP line map on (--emit-source-mapping added for this build)`.
+
+Duckpanel restores the exact original arguments after the build. If another
+tool changed them, it leaves them alone and warns once. After a failure,
+it can restore them when the Editor becomes idle, saves scripts, reloads
+the domain or quits. We tested failure followed by quit or script save in
+batch mode only. We haven't tested failed or cancelled interactive builds.
+
+The first build after turning the flag on or off recompiles all IL2CPP C++
+once per machine. Later builds are incremental. The Xcode project grows by
+about 4 MB. Shipped sizes were effectively unchanged in our tests. The macOS
+and iOS apps stayed the same size and the APK grew by 8 bytes.
+
+IL2CPP writes `Symbols/LineNumberMappings.json`. Even on older versions,
+Duckpanel can upload an existing map unless you explicitly disable it.
+
+- On macOS, the Editor uploads it once per `GameAssembly.dylib` UUID.
+- On Android, it uploads it once per `libil2cpp.so` build ID (one per ABI)
+  from the symbols zip.
+- On iOS, the Xcode Run Script uploads it after the dSYMs, once per
+  `UnityFramework` UUID. It needs the framework dSYM.
+
+Missing or stale maps and upload errors don't fail the build. The Editor
+warns if it expects a map and finds no current one. Xcode checks for the
+file but doesn't check its age. Uploads retry HTTP 429 once. HTTP 401, 409
+or 503 logs a warning and stops uploads for that run.
+
+#### Exported Gradle projects and CI without the Editor upload step
+
+Gradle exports use the same flag. The CLI reminder includes the map path
+when the file exists and map uploads are enabled. The CLI has no line map
+option yet. Upload native symbols as usual, then use the map from that build.
+
+Set `map` to the file path and repeat the following for each lowercase `id`.
+On Android, run `llvm-readelf -n libil2cpp.so` for each ABI and copy the GNU
+build ID. On macOS or iOS, run `dwarfdump --uuid GameAssembly.dylib` or
+`dwarfdump --uuid UnityFramework.framework.dSYM` and keep the UUID hyphens.
+
+Hash the uncompressed map. The GET returns 200 if it's already there.
+Only a 404 calls for a PUT. The PUT sends gzip data and returns 200 or 202.
+
+```sh
+(
+    set -eu
+    umask 077
+    url=${DUCKPANEL_URL:-https://ingest.duckpanel.io}
+    url=${url%/}
+    temp=$(mktemp -d)
+    trap 'rm -rf "$temp"' EXIT
+    auth=$temp/auth
+    printf 'Authorization: Bearer %s\n' "${DUCKPANEL_UPLOAD_TOKEN:?}" > "$auth"
+    hash=$(shasum -a 256 < "$map")
+    hash=${hash%% *}
+    http_code_result=$(curl -q -sS --connect-timeout 30 --max-time 1800 -o "$temp/body" -D "$temp/headers" \
+        -w '%{http_code}' -H "@$auth" "$url/v1/symbols/check?fingerprint=$hash-${id:?}")
+    if [ "$http_code_result" = 404 ]; then
+        http_code_result=$(gzip -c "$map" | curl -q -sS --connect-timeout 30 --max-time 1800 -o "$temp/body" \
+            -D "$temp/headers" -w '%{http_code}' -H "@$auth" -H 'Content-Encoding: gzip' \
+            -H 'Content-Type: application/octet-stream' -H 'Expect:' -T - \
+            "$url/v1/symbols?name=LineNumberMappings.json&fingerprint=$hash&debug_id=$id")
+    fi
+    echo "HTTP $http_code_result"
+)
+```
 
 ## Exit records
 
