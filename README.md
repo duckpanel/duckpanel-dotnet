@@ -400,7 +400,7 @@ Only a 404 calls for a PUT. The PUT sends gzip data and returns 200 or 202.
     hash=$(shasum -a 256 < "$map")
     hash=${hash%% *}
     http_code_result=$(curl -q -sS --connect-timeout 30 --max-time 1800 -o "$temp/body" -D "$temp/headers" \
-        -w '%{http_code}' -H "@$auth" "$url/v1/symbols/check?fingerprint=$hash-${id:?}")
+        -w '%{http_code}' -H "@$auth" "$url/v1/symbols/check?fingerprint=$hash&debug_id=${id:?}")
     if [ "$http_code_result" = 404 ]; then
         http_code_result=$(gzip -c "$map" | curl -q -sS --connect-timeout 30 --max-time 1800 -o "$temp/body" \
             -D "$temp/headers" -w '%{http_code}' -H "@$auth" -H 'Content-Encoding: gzip' \
