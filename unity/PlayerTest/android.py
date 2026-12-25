@@ -144,6 +144,10 @@ def adb(*args, allow_missing=False):
     if args != ("start-server",):
         command.extend(["-s", os.environ["ANDROID_SERIAL"]])
     command.extend(args)
+    serial = os.environ["ANDROID_SERIAL"]
+    if args == ("wait-for-device",) and ":" in serial:
+        # A restarted adb server forgets a device attached with `adb connect`; attach it again.
+        subprocess.run([os.environ["ADB"], "connect", serial], capture_output=True, timeout=30)
     for attempt in range(2):
         result = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=90)
         if (attempt or not result.returncode or args in (("start-server",), ("wait-for-device",))
