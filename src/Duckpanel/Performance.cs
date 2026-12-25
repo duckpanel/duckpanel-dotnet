@@ -181,6 +181,7 @@ public sealed partial class DuckpanelClient
         foreach (var pair in automatic)
             if (pair.Key is "$platform" or "$os" or "$os_version" or "$app_version" or "$device_model")
                 merged[pair.Key] = pair.Value;
+        AddReleaseFields(merged);
 
         var now = utcNow();
         bool summary = name is "$frame_stats" or "$network_stats";

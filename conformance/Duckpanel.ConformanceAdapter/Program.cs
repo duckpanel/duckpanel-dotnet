@@ -4,7 +4,7 @@ using System.Text.Json;
 using Duckpanel;
 
 bool native = Native.Available();
-var capabilities = new List<string> { "device_info", "app_version", "dev_environment", "storage", "sync_storage", "gzip", "exceptions", "instances", "await_flush", "network", "app_start", "screen_load", "hangs", "exit_reasons", "frames", "screenshot", "logs", "previous_run" };
+var capabilities = new List<string> { "device_info", "app_version", "dev_environment", "storage", "sync_storage", "gzip", "exceptions", "instances", "await_flush", "network", "app_start", "screen_load", "hangs", "exit_reasons", "frames", "screenshot", "logs", "previous_run", "release_on_events" };
 if (native) capabilities.AddRange(["native_frames", "hang_errors"]);
 
 Console.WriteLine(JsonSerializer.Serialize(new

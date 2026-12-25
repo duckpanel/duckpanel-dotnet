@@ -144,6 +144,47 @@ public sealed partial class DeliveryTests
         return Open();
     }
 
+    [Theory]
+    [InlineData("staging", "r1")]
+    [InlineData("production", "r1")]
+    [InlineData("production", null)]
+    public async Task ReleaseFieldsOnEvents(string environment, string? release)
+    {
+        options.Environment = environment;
+        options.Release = release;
+        await using var c = OpenRecorder();
+        c.Track("play");
+        c.Identify("user");
+        c.Time("load");
+        c.TimeEnd("load");
+        c.RecordAppStart(100, "cold");
+        c.RecordFrame(1);
+        c.CaptureError(new Exception("manual"));
+        c.SaveAndFlush();
+        await c.FlushAsync();
+
+        var events = Events();
+        foreach (var name in new[] { "play", "$identify", "$timing", "$app_start", "$frame_stats", "$error" })
+        {
+            var props = Props(events.Single(e => e.GetProperty("event").GetString() == name));
+            if (release == null) Assert.False(props.TryGetProperty("$release", out _));
+            else Assert.Equal(release, props.GetProperty("$release").GetString());
+            if (environment == "production" && name != "$error")
+                Assert.False(props.TryGetProperty("$environment", out _));
+            else Assert.Equal(environment, props.GetProperty("$environment").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task CallerReleaseWins()
+    {
+        options.Release = "r1";
+        await using var c = OpenRecorder();
+        c.Track("play", new Dictionary<string, string> { ["$release"] = "caller" });
+        await c.FlushAsync();
+        Assert.Equal("caller", Props(Assert.Single(Events())).GetProperty("$release").GetString());
+    }
+
     [Fact]
     public async Task AppStartIgnoresSamplingAndExcludesSuperProperties()
     {

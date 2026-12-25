@@ -223,6 +223,12 @@ public sealed partial class DuckpanelClient
     public void Track(string eventName, object? properties = null, object? ttl = null) =>
         Persist(() => { if (!optedOut) Record(eventName, properties ?? new { }, ttl); }, eventOnly: true);
 
+    private void AddReleaseFields(Dictionary<string, object?> props)
+    {
+        if (!string.IsNullOrEmpty(release)) props["$release"] = Cut(release!);
+        if (environment != "production") props["$environment"] = Cut(environment);
+    }
+
     private void Record(string eventName, object properties, object? ttl = null)
     {
         if (Properties(properties) is not JsonValue caller)
@@ -236,6 +242,7 @@ public sealed partial class DuckpanelClient
         var merged = new Dictionary<string, object?>();
         foreach (var pair in state.Super) merged[pair.Key] = pair.Value;
         foreach (var pair in automatic) merged[pair.Key] = pair.Value;
+        AddReleaseFields(merged);
         merged["$session_id"] = nextSession;
         foreach (var property in (Dictionary<string, object?>)caller.Data!) merged[property.Key] = property.Value;
         if (Validation.Track(eventName, merged, Warn) is not JsonValue snapshot)
