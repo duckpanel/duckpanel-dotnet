@@ -26,6 +26,7 @@ public sealed partial class DeliveryTests
     {
         options.Release = source == "unset" ? null : "old";
         options.AppVersion = source == "unset" ? "" : "1";
+        options.Environment = "staging";
         await LaunchExit(42);
         if (source == "legacy") File.WriteAllText(RunFile, "{\"pid\":42,\"start\":1}");
         if (source == "null")
@@ -34,6 +35,7 @@ public sealed partial class DeliveryTests
         if (source == "handler") File.WriteAllText(Previous, Crash + Stack);
         options.Release = "new";
         options.AppVersion = "2";
+        options.Environment = "production";
         options.ExitRecord = (_, start) => new ExitRecord
         {
             Reason = source is "stone" or "handler" ? 5 : 4,
@@ -58,9 +60,15 @@ public sealed partial class DeliveryTests
             Assert.Equal("1", p.GetProperty("$app_version").GetString());
         }
         if (source is not ("legacy" or "null"))
+        {
             Assert.Equal(run.GetProperty("session").GetString(), p.GetProperty("$session_id").GetString());
+            Assert.Equal("staging", p.GetProperty("$environment").GetString());
+        }
         else
+        {
             Assert.False(p.TryGetProperty("$session_id", out _));
+            Assert.False(p.TryGetProperty("$environment", out _));
+        }
         Assert.False(p.TryGetProperty("$screen_name", out _));
         Assert.Empty(p.GetProperty("$trail").EnumerateArray());
     }
@@ -68,22 +76,27 @@ public sealed partial class DeliveryTests
     [Theory]
     [InlineData("fatal", null)]
     [InlineData("android", null)]
+    [InlineData("ndk", null)]
+    [InlineData("ndk", "$environment")]
     [InlineData("mac", null)]
     [InlineData("mac", "$release")]
+    [InlineData("mac", "$environment")]
     [InlineData("mac", "$app_version")]
     [InlineData("mac", "$session_id")]
     [InlineData("mac", "$screen_name")]
     [InlineData("mac", "$trail")]
     [InlineData("hang", null)]
     [InlineData("hang", "$session_id")]
+    [InlineData("hang", "$environment")]
     public async Task RecoveredContext(string source, string? missing)
     {
         byte[] bytes = [];
         options.CrashContext = value => bytes = value;
         options.NativeSampler = () => Header + Stack;
-        options.ProcessId = source == "android" ? 42 : null;
+        options.ProcessId = source is "android" or "ndk" ? 42 : null;
         options.Release = "old";
         options.AppVersion = "1";
+        options.Environment = "staging";
         await using (var first = Open())
         {
             first.RecoverNative();
@@ -105,17 +118,32 @@ public sealed partial class DeliveryTests
             var json = saved.ToJsonString();
             File.WriteAllText(Previous, Crash.Replace("2\n{}", Encoding.UTF8.GetByteCount(json) + "\n" + json) + Stack);
         }
-        options.ProcessId = source == "android" ? 43 : null;
+        if (source == "ndk")
+        {
+            // Android record form; run.json from this old SDK run has no environment either.
+            var json = saved.ToJsonString();
+            File.WriteAllText(Previous, AndroidHeader.Replace("21\n{\"$screen_name\":\"é\"}",
+                Encoding.UTF8.GetByteCount(json) + "\n" + json) + AndroidFrames + AndroidMaps);
+            if (missing != null)
+            {
+                var run = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(RunFile))!.AsObject();
+                run.Remove("environment");
+                File.WriteAllText(RunFile, run.ToJsonString());
+            }
+        }
+        options.ProcessId = source is "android" or "ndk" ? 43 : null;
         options.Release = "new";
         options.AppVersion = "2";
+        options.Environment = "production";
         await using var next = Open();
         next.Screen("startup");
         next.RecoverNative();
         await next.FlushAsync();
         var p = Props(Assert.Single(Events()));
-        foreach (var field in new[] { "$release", "$app_version", "$session_id", "$screen_name" })
+        foreach (var field in new[] { "$release", "$app_version", "$session_id", "$screen_name", "$environment" })
             if (field == missing) Assert.False(p.TryGetProperty(field, out _));
-            else Assert.Equal(field == "$app_version" ? "1" : saved[field]!.GetValue<string>(), p.GetProperty(field).GetString());
+            else Assert.Equal(field switch { "$app_version" => "1", "$environment" => "staging", _ => saved[field]!.GetValue<string>() },
+                p.GetProperty(field).GetString());
         var trail = p.GetProperty("$trail").EnumerateArray();
         if (missing == "$trail") Assert.Empty(trail);
         else Assert.Equal("old screen", Assert.Single(trail).GetProperty("message").GetString());

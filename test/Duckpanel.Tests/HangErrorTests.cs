@@ -118,6 +118,7 @@ public sealed partial class DeliveryTests
     {
         options.NativeSampler = () => Header + "text 1 Tick\n" + Stack;
         options.PerformanceSampleRate = 0;
+        options.Environment = "staging";
         await using (var client = Open())
         {
             client.Screen("play");
@@ -126,6 +127,7 @@ public sealed partial class DeliveryTests
             if (duration != 0) client.RecordHang(duration);
             await client.FlushAsync();
         }
+        options.Environment = "production";
         await using var next = Open();
         next.RecoverNative();
         await next.FlushAsync();
@@ -138,6 +140,7 @@ public sealed partial class DeliveryTests
         Assert.Equal("hang", props.GetProperty("$mechanism").GetString());
         Assert.Equal(duration == 0, props.GetProperty("$fatal").GetBoolean());
         Assert.Equal("play", props.GetProperty("$screen_name").GetString());
+        Assert.Equal("staging", props.GetProperty("$environment").GetString());
         Assert.Equal("Tick", props.GetProperty("$frames")[0].GetProperty("function").GetString());
     }
 }

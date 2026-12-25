@@ -75,6 +75,7 @@ public sealed partial class DuckpanelClient
                 ["pid"] = pid,
                 ["release"] = string.IsNullOrEmpty(release) ? null : Cut(release!),
                 ["app_version"] = automatic.GetValueOrDefault("$app_version"),
+                ["environment"] = Cut(environment),
                 ["session"] = session,
                 ["start"] = utcNow().ToUnixTimeMilliseconds()
             }));
@@ -98,7 +99,7 @@ public sealed partial class DuckpanelClient
                 run.GetValueOrDefault("start") is long start && start >= 0)
             {
                 var identity = new JsonObject();
-                foreach (var key in new[] { "release", "app_version" })
+                foreach (var key in new[] { "release", "app_version", "environment" })
                     if (run.GetValueOrDefault(key) is string value) identity["$" + key] = value;
                 if (run.GetValueOrDefault("session") is string sid) identity["$session_id"] = sid;
                 return ((int)id, start, identity);

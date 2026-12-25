@@ -131,15 +131,15 @@ public sealed partial class DuckpanelClient
             ["$mechanism"] = mechanism,
             ["$frames"] = frames,
             ["$trail"] = previous?.GetValueOrDefault("$trail") as JsonArray ?? (previousRun ? new JsonArray() : Crumbs()),
-            ["$environment"] = Cut(environment),
             ["$repeats"] = 0
         };
         if (probable) report["$probable"] = true;
         if (modules != null) report["$modules"] = modules;
         if (!previousRun && screenName != null) report["$screen_name"] = screenName;
         if (!previousRun && !string.IsNullOrEmpty(release)) report["$release"] = Cut(release!);
+        if (!previousRun) report["$environment"] = Cut(environment);
         if (previous != null)
-            foreach (var field in new[] { "$screen_name", "$release", "$session_id" })
+            foreach (var field in new[] { "$screen_name", "$release", "$environment", "$session_id" })
                 if (previous.GetValueOrDefault(field) is string value) report[field] = value;
         if (context != null && Properties(context) is JsonValue data)
             report["$context"] = Json.Read(data.GetRawText());
