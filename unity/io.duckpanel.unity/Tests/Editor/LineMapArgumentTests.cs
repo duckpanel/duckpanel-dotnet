@@ -1,0 +1,112 @@
+using System;
+using System.Collections.Generic;
+using Duckpanel.Unity.Editor;
+using NUnit.Framework;
+using UnityEditor;
+
+namespace Duckpanel.Unity.Tests
+{
+    public class LineMapArgumentTests
+    {
+        string args, original;
+        int writes;
+        readonly List<string> warnings = new List<string>();
+        LineMapArgument map;
+
+        LineMapArgument Create() => new LineMapArgument(() => args, value =>
+        {
+            writes++;
+            args = value;
+        }, warnings.Add, "Duckpanel.Test.LineMap.");
+
+        [SetUp]
+        public void SetUp()
+        {
+            original = PlayerSettings.GetAdditionalIl2CppArgs();
+            args = "";
+            writes = 0;
+            warnings.Clear();
+            map = Create();
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            map.Restore();
+            if (PlayerSettings.GetAdditionalIl2CppArgs() != original)
+                PlayerSettings.SetAdditionalIl2CppArgs(original);
+        }
+
+        [TestCase("", "--emit-source-mapping")]
+        [TestCase(" --foo ", " --foo  --emit-source-mapping")]
+        [TestCase("--emit-source-mapping-extra", "--emit-source-mapping-extra --emit-source-mapping")]
+        public void AddsOnceAndRestoresAfterReload(string before, string after)
+        {
+            args = before;
+            Assert.True(map.Apply("a", true));
+            Assert.False(map.Apply("a", true));
+            Assert.AreEqual(1, writes);
+            Assert.AreEqual(after, args);
+            // Discard all managed state. Only SessionState and the simulated setting survive.
+            map = Create();
+            map.Restore();
+            Assert.AreEqual(before, args);
+            Assert.False(map.Pending);
+            Assert.IsEmpty(warnings);
+        }
+
+        [Test]
+        public void ExistingArgumentIsUnowned()
+        {
+            args = "--foo\t--emit-source-mapping --bar";
+            Assert.False(map.Apply("a", true));
+            Assert.False(map.Pending);
+            Assert.Zero(writes);
+        }
+
+        [Test]
+        public void NextBuildRestoresEvenWhenDisabled()
+        {
+            map.Apply("a", true);
+            map.Apply("b", false);
+            Assert.AreEqual("", args);
+            Assert.False(map.Pending);
+        }
+
+        [Test]
+        public void LeavesChangedArgumentsAndWarnsOnce()
+        {
+            map.Apply("a", true);
+            args = "--changed";
+            map.Restore();
+            map.Restore();
+            Assert.AreEqual("--changed", args);
+            CollectionAssert.AreEqual(new[] { "duckpanel: IL2CPP arguments changed during the build; left as they are" }, warnings);
+        }
+
+        [Test]
+        public void SetterFailureWarnsOnceAndClearsMarker()
+        {
+            map.Apply("a", true);
+            map = new LineMapArgument(() => args, _ => throw new Exception(), warnings.Add, "Duckpanel.Test.LineMap.");
+            Assert.DoesNotThrow(map.Restore);
+            map.Restore();
+            Assert.AreEqual(1, warnings.Count);
+            Assert.False(map.Pending);
+        }
+
+        [TestCase("6000.0.0f1", null, "token", null, true)]
+        [TestCase("2022.3.45f1", null, "token", null, false)]
+        [TestCase("2022.3.45f1", "TRUE", "token", null, true)]
+        [TestCase("6000.7.1f1", "False", "token", null, false)]
+        [TestCase("6000.0", null, " ", null, false)]
+        [TestCase("6000.0", null, "token", "FALSE", false)]
+        [TestCase("6000.bad", null, "token", null, false)]
+        public void Enabled(string version, string lineMap, string token, string symbols, bool expected)
+        {
+            string Env(string key) => key == "DUCKPANEL_UPLOAD_LINE_MAP" ? lineMap :
+                key == "DUCKPANEL_UPLOAD_TOKEN" ? token : key == "DUCKPANEL_UPLOAD_SYMBOLS" ? symbols : null;
+            Assert.AreEqual(expected, LineMapArgument.Enabled(Env, version));
+        }
+    }
+}
