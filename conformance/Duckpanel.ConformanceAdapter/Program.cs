@@ -4,7 +4,7 @@ using System.Text.Json;
 using Duckpanel;
 
 bool native = Native.Available();
-var capabilities = new List<string> { "device_info", "app_version", "dev_environment", "storage", "sync_storage", "gzip", "exceptions", "instances", "await_flush", "network", "app_start", "screen_load", "hangs", "exit_reasons", "frames", "screenshot", "logs" };
+var capabilities = new List<string> { "device_info", "app_version", "dev_environment", "storage", "sync_storage", "gzip", "exceptions", "instances", "await_flush", "network", "app_start", "screen_load", "hangs", "exit_reasons", "frames", "screenshot", "logs", "previous_run" };
 if (native) capabilities.AddRange(["native_frames", "hang_errors"]);
 
 Console.WriteLine(JsonSerializer.Serialize(new
@@ -67,13 +67,14 @@ ExitRecord? LastExit(int pid, long start)
 {
     var path = ExitPath();
     if (!File.Exists(path)) return null;
-    var reason = File.ReadAllText(path);
+    var lines = File.ReadAllLines(path);
+    var reason = lines[0];
     return new ExitRecord
     {
         Reason = reason switch { "anr" => 6, "oom" or "oom_probable" => 3, "exit" => 4, _ => 0 },
         Importance = 100,
         Probable = reason == "oom_probable",
-        Time = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+        Time = lines.Length > 1 ? long.Parse(lines[1]) : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
     };
 }
 
@@ -224,7 +225,7 @@ async Task<object?> Execute(string cmd, JsonElement input)
             await client.CheckDueAsync();
             break;
         case "last_exit":
-            File.WriteAllText(ExitPath(), Text("reason"));
+            File.WriteAllText(ExitPath(), $"{Text("reason")}\n{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}");
             break;
         case "perf_hang":
             var ms = input.GetProperty("duration_ms").GetDouble();
