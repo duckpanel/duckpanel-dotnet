@@ -240,7 +240,32 @@ If the player dies during the freeze, the next launch reports a fatal
 Set `HangErrorMs = 0` to keep only the `$hang` duration.
 Set `Performance.Hangs = false` to stop both.
 
-Android players send only hang durations (`$hang`) for now. They don't report hang errors.
+### Android
+
+Android IL2CPP players on arm64 report hang errors too. Other Android
+architectures send hang durations (`$hang`) only.
+
+A hang report on Android contains:
+
+- the screen and breadcrumbs from the time of the hang,
+- the hang's duration,
+- a native stack of the main thread.
+
+As on macOS and iOS, a hang the game recovers from is nonfatal, and a hang the
+player dies in is reported as fatal on the next launch. If Android recorded an
+ANR or a native crash for that run, the SDK reports that instead.
+
+The stack doesn't name the C# method that hung. It usually shows only
+whether the main thread was busy, or sleeping or waiting, and the IL2CPP
+frames around it. So most busy-loop hangs fall into a few issues, and so do
+most hangs on a sleep or a lock. Use the screen and the breadcrumbs to tell
+them apart.
+
+To take the stack, the SDK sends `SIGURG` to the main thread after
+`HangErrorMs`, at most once per hang. It skips this if the game already
+handles `SIGURG`, and under a debugger. The signal can make a native
+`nanosleep` call return early if the caller doesn't retry. `Thread.Sleep`
+and `Monitor.Wait` are not cut short.
 
 ## Readable native crashes
 

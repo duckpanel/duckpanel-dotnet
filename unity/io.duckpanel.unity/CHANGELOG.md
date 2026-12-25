@@ -8,8 +8,12 @@
 - **Notable** — Android players (IL2CPP, arm64) now report native crashes on
   the next launch. The SDK uses Android's crash record on Android 12 and later
   when available. Otherwise it uses its own handler. Tested only on the
-  Android 11 and Android 17 arm64 emulators. Android still sends hang
-  durations only.
+  Android 11 and Android 17 arm64 emulators.
+- Android IL2CPP players on arm64 now report hang errors after `HangErrorMs`
+  (default 2000 ms), with the main thread's native stack. The stack doesn't
+  name the C# method, so most busy hangs group into a few issues. Set
+  `HangErrorMs = 0` to send hang durations only. Tested on the same two
+  emulators.
 - On Android 11 and later, players with Unity's Android JNI module now report
   exit reasons such as Java crashes.
 - Android builds can upload libraries from `symbols.zip` by build ID with
