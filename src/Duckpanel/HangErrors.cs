@@ -112,7 +112,6 @@ public sealed partial class DuckpanelClient
         if (Json.Read(saved) is not JsonObject data || data.GetValueOrDefault("version") is not 1L ||
             data.GetValueOrDefault("time") is not long time || time < 0 ||
             data.GetValueOrDefault("context") is not JsonObject context ||
-            context.GetValueOrDefault("$session_id") is not string ||
             data.GetValueOrDefault("record") is not string record ||
             NativeStack.Parse(record) is not { Signal: null, Void: false } stack || stack.Frames.Count == 0 ||
             data.GetValueOrDefault("ms") is not (long or double)) return;
@@ -148,6 +147,6 @@ public sealed partial class DuckpanelClient
     {
         var duration = ms.ToString(CultureInfo.InvariantCulture);
         Report("Hang", $"Main thread blocked for at least {duration} ms", stack.Frames, false, null, fatal,
-            stack.Modules, "hang", time, context);
+            stack.Modules, "hang", time, context, previousRun: fatal);
     }
 }

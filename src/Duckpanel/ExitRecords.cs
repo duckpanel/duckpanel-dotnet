@@ -99,7 +99,7 @@ public sealed partial class DuckpanelClient
             {
                 var identity = new JsonObject();
                 foreach (var key in new[] { "release", "app_version" })
-                    if (run.TryGetValue(key, out var value) && value is null or string) identity["$" + key] = value;
+                    if (run.GetValueOrDefault(key) is string value) identity["$" + key] = value;
                 if (run.GetValueOrDefault("session") is string sid) identity["$session_id"] = sid;
                 return ((int)id, start, identity);
             }
@@ -142,7 +142,8 @@ public sealed partial class DuckpanelClient
         }
         Report(exit.Reason == 3 ? "OutOfMemory" : reason, exit.Description ?? reason,
             exit.Reason == 6 ? exit.MainFrames() : new JsonArray(), false, null, true,
-            mechanism: mechanism, eventTime: exit.Time, previous: identity, probable: exit.Reason == 3 && exit.Probable);
+            mechanism: mechanism, eventTime: exit.Time, previous: identity, previousRun: true,
+            probable: exit.Reason == 3 && exit.Probable);
         return true;
     }
 }

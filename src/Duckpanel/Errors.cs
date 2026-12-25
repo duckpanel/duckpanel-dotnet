@@ -120,7 +120,7 @@ public sealed partial class DuckpanelClient
 
     private void Report(string type, string message, JsonArray frames, bool handled, object? context,
         bool fatal = false, JsonArray? modules = null, string mechanism = "exception", long? eventTime = null, JsonObject? previous = null,
-        bool probable = false)
+        bool probable = false, bool previousRun = false)
     {
         var report = new JsonObject
         {
@@ -130,19 +130,17 @@ public sealed partial class DuckpanelClient
             ["$fatal"] = fatal,
             ["$mechanism"] = mechanism,
             ["$frames"] = frames,
-            ["$trail"] = previous?.GetValueOrDefault("$trail") as JsonArray ?? Crumbs(),
+            ["$trail"] = previous?.GetValueOrDefault("$trail") as JsonArray ?? (previousRun ? new JsonArray() : Crumbs()),
             ["$environment"] = Cut(environment),
             ["$repeats"] = 0
         };
         if (probable) report["$probable"] = true;
         if (modules != null) report["$modules"] = modules;
-        if (screenName != null) report["$screen_name"] = screenName;
-        if (!string.IsNullOrEmpty(release)) report["$release"] = Cut(release!);
+        if (!previousRun && screenName != null) report["$screen_name"] = screenName;
+        if (!previousRun && !string.IsNullOrEmpty(release)) report["$release"] = Cut(release!);
         if (previous != null)
             foreach (var field in new[] { "$screen_name", "$release", "$session_id" })
                 if (previous.GetValueOrDefault(field) is string value) report[field] = value;
-        if (processId != null && previous != null && previous.TryGetValue("$release", out var oldRelease) && oldRelease == null)
-            report.Remove("$release");
         if (context != null && Properties(context) is JsonValue data)
             report["$context"] = Json.Read(data.GetRawText());
 
@@ -168,12 +166,13 @@ public sealed partial class DuckpanelClient
         report["$repeats"] = repeats;
         var nextSession = now - lastEvent > TimeSpan.FromMinutes(30) ? Guid.NewGuid().ToString() : session;
         foreach (var pair in automatic) report[pair.Key] = (string)pair.Value;
-        if (processId != null && previous != null && previous.TryGetValue("$app_version", out var version))
+        if (previousRun)
         {
-            if (version is string appVersion) report["$app_version"] = appVersion;
-            else if (version == null) report.Remove("$app_version");
+            foreach (var field in new[] { "$app_version", "$session_id" })
+                if (previous?.GetValueOrDefault(field) is string value) report[field] = value;
+                else report.Remove(field);
         }
-        report["$session_id"] = previous?.GetValueOrDefault("$session_id") as string ?? nextSession;
+        else report["$session_id"] = previous?.GetValueOrDefault("$session_id") as string ?? nextSession;
         if (mechanism != "exception") report["$mechanism"] = mechanism;
         var props = FitReport(report);
         session = nextSession;

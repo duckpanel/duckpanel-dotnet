@@ -142,13 +142,13 @@ internal sealed partial class NativeStack
                     case 8: id = frame.Text; break;
                 }
             }
-            bool adjust = caller && arch == "arm64";
+            ulong adjustment = caller ? arch switch { "arm64" => 4UL, "arm" => 2UL, _ => 0UL } : 0UL;
             caller = true;
             if (!path.StartsWith("/", StringComparison.Ordinal) || path.StartsWith("/memfd:", StringComparison.Ordinal)) continue;
             var key = (path, id);
             ulong? load = pc < relative ? null : pc - relative;
             bases[key] = bases.TryGetValue(key, out var prior) && prior != load ? null : load;
-            rows.Add((key, adjust ? checked(pc + 4) : pc, function));
+            rows.Add((key, checked(pc + adjustment), function));
         }
 
         var indices = new Dictionary<(string, string), long>();

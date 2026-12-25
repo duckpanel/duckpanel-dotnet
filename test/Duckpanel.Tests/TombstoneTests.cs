@@ -28,6 +28,20 @@ public sealed partial class DeliveryTests
             Varint(93 * 8 + 5), new byte[4], Blob(16, JoinWire(Blob(2, JoinWire(Num(1, tid), frames)), Num(1, tid))),
             Num(6, tid));
 
+    [Theory]
+    [InlineData(0, "0x1012")]
+    [InlineData(1, "0x1014")]
+    [InlineData(2, "0x1010")]
+    [InlineData(3, "0x1010")]
+    public void CallerAddress(int arch, string expected)
+    {
+        var frames = JoinWire(Backtrace("/lib"), Backtrace("/lib"));
+        var crash = NativeStack.ParseTombstone(Stone(frames, arch: arch))!;
+        var rows = JsonSerializer.SerializeToElement(crash.Frames);
+        Assert.Equal("0x1010", rows[0].GetProperty("addr").GetString());
+        Assert.Equal(expected, rows[1].GetProperty("addr").GetString());
+    }
+
     [Fact]
     public void TombstoneFrames()
     {

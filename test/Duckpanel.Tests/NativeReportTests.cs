@@ -79,6 +79,7 @@ public sealed partial class DeliveryTests
         byte[] context = [];
         options.CrashContext = bytes => context = bytes;
         options.Release = "old";
+        options.AppVersion = "1";
         options.NativeSampler = () => Header + Stack;
         options.AttachScreenshot = true;
         int screenshots = 0;
@@ -111,7 +112,7 @@ public sealed partial class DeliveryTests
         Assert.Equal("$error", item.GetProperty("event").GetString());
         Assert.Equal(123456, item.GetProperty("time").GetInt64());
         var props = Props(item);
-        foreach (var key in new[] { "$screen_name", "$session_id", "$release", "$trail" })
+        foreach (var key in new[] { "$screen_name", "$session_id", "$release", "$app_version", "$trail" })
             Assert.Equal(Parse(Encoding.UTF8.GetString(context)).GetProperty(key).GetRawText(), props.GetProperty(key).GetRawText());
         Assert.Equal("SIGSEGV", props.GetProperty("$error_type").GetString());
         Assert.Equal("Invalid memory access", props.GetProperty("$error_message").GetString());

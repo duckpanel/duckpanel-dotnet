@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Reports sent on a later launch now use only the earlier run's release, app
+  version, session, screen and breadcrumbs. Missing values are left out.
+  If no breadcrumbs were saved, the report sends an empty list.
+- Android crash reports now correct caller addresses on 32-bit Arm.
 - **Notable** — Android players (IL2CPP, arm64) now report native crashes on
   the next launch. The SDK uses Android's crash record on Android 12 and later
   when available. Otherwise it uses its own handler. Tested only on the

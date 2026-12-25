@@ -20,6 +20,7 @@ public sealed partial class DeliveryTests
     [InlineData("stone")]
     [InlineData("handler")]
     [InlineData("legacy")]
+    [InlineData("null")]
     [InlineData("unset")]
     public async Task PreviousRunIdentity(string source)
     {
@@ -27,6 +28,8 @@ public sealed partial class DeliveryTests
         options.AppVersion = source == "unset" ? "" : "1";
         await LaunchExit(42);
         if (source == "legacy") File.WriteAllText(RunFile, "{\"pid\":42,\"start\":1}");
+        if (source == "null")
+            File.WriteAllText(RunFile, """{"pid":42,"start":1,"release":null,"app_version":null,"session":null}""");
         var run = Parse(File.ReadAllText(RunFile));
         if (source == "handler") File.WriteAllText(Previous, Crash + Stack);
         options.Release = "new";
@@ -44,19 +47,78 @@ public sealed partial class DeliveryTests
         await client.FlushAsync();
         var p = Props(Assert.Single(Events()));
         Assert.Equal(source is "stone" or "handler" ? "signal" : "exit", p.GetProperty("$mechanism").GetString());
-        if (source == "unset")
+        if (source is "unset" or "legacy" or "null")
         {
             Assert.False(p.TryGetProperty("$release", out _));
             Assert.False(p.TryGetProperty("$app_version", out _));
         }
         else
         {
-            Assert.Equal(source == "legacy" ? "new" : "old", p.GetProperty("$release").GetString());
-            Assert.Equal(source == "legacy" ? "2" : "1", p.GetProperty("$app_version").GetString());
+            Assert.Equal("old", p.GetProperty("$release").GetString());
+            Assert.Equal("1", p.GetProperty("$app_version").GetString());
         }
-        if (source != "legacy")
+        if (source is not ("legacy" or "null"))
             Assert.Equal(run.GetProperty("session").GetString(), p.GetProperty("$session_id").GetString());
-        Assert.Equal("startup", Assert.Single(p.GetProperty("$trail").EnumerateArray()).GetProperty("message").GetString());
+        else
+            Assert.False(p.TryGetProperty("$session_id", out _));
+        Assert.False(p.TryGetProperty("$screen_name", out _));
+        Assert.Empty(p.GetProperty("$trail").EnumerateArray());
+    }
+
+    [Theory]
+    [InlineData("fatal", null)]
+    [InlineData("android", null)]
+    [InlineData("mac", null)]
+    [InlineData("mac", "$release")]
+    [InlineData("mac", "$app_version")]
+    [InlineData("mac", "$session_id")]
+    [InlineData("mac", "$screen_name")]
+    [InlineData("mac", "$trail")]
+    [InlineData("hang", null)]
+    [InlineData("hang", "$session_id")]
+    public async Task RecoveredContext(string source, string? missing)
+    {
+        byte[] bytes = [];
+        options.CrashContext = value => bytes = value;
+        options.NativeSampler = () => Header + Stack;
+        options.ProcessId = source == "android" ? 42 : null;
+        options.Release = "old";
+        options.AppVersion = "1";
+        await using (var first = Open())
+        {
+            first.RecoverNative();
+            first.Screen("old screen");
+            if (source == "hang") SaveHang(first);
+            if (source == "fatal") first.CaptureUnhandled(new Exception(), true);
+        }
+
+        var saved = System.Text.Json.Nodes.JsonNode.Parse(bytes)!.AsObject();
+        if (missing != null) saved.Remove(missing);
+        if (source == "hang" && missing != null)
+        {
+            var hang = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Saved))!;
+            hang["context"]!.AsObject().Remove(missing);
+            File.WriteAllText(Saved, hang.ToJsonString());
+        }
+        if (source is "mac" or "android")
+        {
+            var json = saved.ToJsonString();
+            File.WriteAllText(Previous, Crash.Replace("2\n{}", Encoding.UTF8.GetByteCount(json) + "\n" + json) + Stack);
+        }
+        options.ProcessId = source == "android" ? 43 : null;
+        options.Release = "new";
+        options.AppVersion = "2";
+        await using var next = Open();
+        next.Screen("startup");
+        next.RecoverNative();
+        await next.FlushAsync();
+        var p = Props(Assert.Single(Events()));
+        foreach (var field in new[] { "$release", "$app_version", "$session_id", "$screen_name" })
+            if (field == missing) Assert.False(p.TryGetProperty(field, out _));
+            else Assert.Equal(field == "$app_version" ? "1" : saved[field]!.GetValue<string>(), p.GetProperty(field).GetString());
+        var trail = p.GetProperty("$trail").EnumerateArray();
+        if (missing == "$trail") Assert.Empty(trail);
+        else Assert.Equal("old screen", Assert.Single(trail).GetProperty("message").GetString());
     }
 
     [Fact]
