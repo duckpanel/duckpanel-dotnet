@@ -226,12 +226,14 @@ public sealed partial class DuckpanelClient
     internal void RecoverNative() => Persist(() =>
     {
         awaitingRecovery = false;
+        recoveryStarted = true;
         if (optedOut || !captureErrors)
         {
             ClearNative();
             return;
         }
-        var previous = processId is int pid ? StartRun(pid) : null;
+        var previous = processId != null ? ReadPreviousRun() : null;
+        SaveCurrentRun();
         clearPrevious = clearHang = true;
         capturing = true;
         try

@@ -141,6 +141,8 @@ public sealed partial class DuckpanelClient
         if (previous != null)
             foreach (var field in new[] { "$screen_name", "$release", "$session_id" })
                 if (previous.GetValueOrDefault(field) is string value) report[field] = value;
+        if (processId != null && previous != null && previous.TryGetValue("$release", out var oldRelease) && oldRelease == null)
+            report.Remove("$release");
         if (context != null && Properties(context) is JsonValue data)
             report["$context"] = Json.Read(data.GetRawText());
 
@@ -166,6 +168,11 @@ public sealed partial class DuckpanelClient
         report["$repeats"] = repeats;
         var nextSession = now - lastEvent > TimeSpan.FromMinutes(30) ? Guid.NewGuid().ToString() : session;
         foreach (var pair in automatic) report[pair.Key] = (string)pair.Value;
+        if (processId != null && previous != null && previous.TryGetValue("$app_version", out var version))
+        {
+            if (version is string appVersion) report["$app_version"] = appVersion;
+            else if (version == null) report.Remove("$app_version");
+        }
         report["$session_id"] = previous?.GetValueOrDefault("$session_id") as string ?? nextSession;
         if (mechanism != "exception") report["$mechanism"] = mechanism;
         var props = FitReport(report);

@@ -20,41 +20,88 @@ public sealed partial class DeliveryTests
     [InlineData("stone")]
     [InlineData("handler")]
     [InlineData("legacy")]
+    [InlineData("unset")]
     public async Task PreviousRunIdentity(string source)
     {
-        options.Release = "old";
+        options.Release = source == "unset" ? null : "old";
+        options.AppVersion = source == "unset" ? "" : "1";
         await LaunchExit(42);
         if (source == "legacy") File.WriteAllText(RunFile, "{\"pid\":42,\"start\":1}");
         var run = Parse(File.ReadAllText(RunFile));
         if (source == "handler") File.WriteAllText(Previous, Crash + Stack);
         options.Release = "new";
+        options.AppVersion = "2";
         options.ExitRecord = (_, start) => new ExitRecord
         {
             Reason = source is "stone" or "handler" ? 5 : 4,
             Time = start,
             Trace = source == "stone" ? Stone(Backtrace("/lib")) : null
         };
-        await LaunchExit(43);
+        options.ProcessId = 43;
+        await using var client = Open();
+        client.Screen("startup");
+        client.RecoverNative();
+        await client.FlushAsync();
         var p = Props(Assert.Single(Events()));
         Assert.Equal(source is "stone" or "handler" ? "signal" : "exit", p.GetProperty("$mechanism").GetString());
-        Assert.Equal(source == "legacy" ? "new" : "old", p.GetProperty("$release").GetString());
+        if (source == "unset")
+        {
+            Assert.False(p.TryGetProperty("$release", out _));
+            Assert.False(p.TryGetProperty("$app_version", out _));
+        }
+        else
+        {
+            Assert.Equal(source == "legacy" ? "new" : "old", p.GetProperty("$release").GetString());
+            Assert.Equal(source == "legacy" ? "2" : "1", p.GetProperty("$app_version").GetString());
+        }
         if (source != "legacy")
             Assert.Equal(run.GetProperty("session").GetString(), p.GetProperty("$session_id").GetString());
-        Assert.Empty(p.GetProperty("$trail").EnumerateArray());
+        Assert.Equal("startup", Assert.Single(p.GetProperty("$trail").EnumerateArray()).GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public async Task SavedContextWins()
+    {
+        options.Release = "run";
+        await LaunchExit(42);
+        const string context = "{\"$release\":\"saved\",\"$session_id\":\"original\"}";
+        File.WriteAllText(Previous, Crash.Replace("context 2\n{}", $"context {context.Length}\n{context}") + Stack);
+        await LaunchExit(43);
+        var p = Props(Assert.Single(Events()));
+        Assert.Equal("saved", p.GetProperty("$release").GetString());
+        Assert.Equal("original", p.GetProperty("$session_id").GetString());
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ClearRunIdentity(bool reset)
+    [InlineData("initial")]
+    [InlineData("reset")]
+    [InlineData("toggle")]
+    public async Task ResumeRun(string flow)
     {
         options.ProcessId = 42;
-        await using var client = Open();
-        client.RecoverNative();
-        Assert.True(File.Exists(RunFile));
-        if (reset) client.Reset();
-        else client.OptOut();
-        Assert.False(File.Exists(RunFile));
+        options.OptOutByDefault = flow == "initial";
+        byte[] context = [];
+        options.CrashContext = bytes => context = bytes;
+        string? expected;
+        await using (var client = Open())
+        {
+            client.RecoverNative();
+            if (flow == "reset") client.Reset();
+            else
+            {
+                if (flow == "toggle") client.OptOut();
+                Assert.False(File.Exists(RunFile));
+                client.OptIn();
+            }
+            client.Screen("active");
+            await client.FlushAsync();
+            expected = Parse(Encoding.UTF8.GetString(context)).GetProperty("$session_id").GetString();
+        }
+        File.WriteAllText(Previous, AndroidHeader + AndroidFrames + AndroidMaps);
+        await LaunchExit(43);
+        var p = Props(Assert.Single(Events()));
+        Assert.Equal("signal", p.GetProperty("$mechanism").GetString());
+        Assert.Equal(expected, p.GetProperty("$session_id").GetString());
     }
 
     [Theory]

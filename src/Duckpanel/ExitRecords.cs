@@ -62,9 +62,11 @@ public sealed partial class DuckpanelClient
     private readonly Func<int, long, ExitRecord?>? exitRecord;
     private bool markFatal;
 
-    private (int Pid, long Start, JsonObject Identity)? StartRun(int pid)
+    private bool recoveryStarted;
+
+    private void SaveCurrentRun()
     {
-        string? saved = ReadNative("run.json");
+        if (!recoveryStarted || processId is not int pid || optedOut || !captureErrors) return;
         try
         {
             string path = storage.FilePath("run.json");
@@ -72,6 +74,7 @@ public sealed partial class DuckpanelClient
             {
                 ["pid"] = pid,
                 ["release"] = string.IsNullOrEmpty(release) ? null : Cut(release!),
+                ["app_version"] = automatic.GetValueOrDefault("$app_version"),
                 ["session"] = session,
                 ["start"] = utcNow().ToUnixTimeMilliseconds()
             }));
@@ -83,6 +86,11 @@ public sealed partial class DuckpanelClient
             DeleteNative("run.json");
             Warn("duckpanel: cannot save run");
         }
+    }
+
+    private (int Pid, long Start, JsonObject Identity)? ReadPreviousRun()
+    {
+        string? saved = ReadNative("run.json");
         try
         {
             if (saved != null && Json.Read(saved) is JsonObject run &&
@@ -90,7 +98,8 @@ public sealed partial class DuckpanelClient
                 run.GetValueOrDefault("start") is long start && start >= 0)
             {
                 var identity = new JsonObject();
-                if (run.GetValueOrDefault("release") is string version) identity["$release"] = version;
+                foreach (var key in new[] { "release", "app_version" })
+                    if (run.TryGetValue(key, out var value) && value is null or string) identity["$" + key] = value;
                 if (run.GetValueOrDefault("session") is string sid) identity["$session_id"] = sid;
                 return ((int)id, start, identity);
             }

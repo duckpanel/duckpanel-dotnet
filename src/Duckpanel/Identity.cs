@@ -161,6 +161,7 @@ public sealed partial class DuckpanelClient
             ClearWindow();
             ClearPending();
         }
+        else if (changed) SaveCurrentRun();
     });
 
     public void Reset() => Persist(() =>
@@ -174,6 +175,7 @@ public sealed partial class DuckpanelClient
         lastEvent = null;
         trail.Clear();
         ClearNative();
+        SaveCurrentRun();
     });
 
     public void Identify(string userId) => Persist(() =>
