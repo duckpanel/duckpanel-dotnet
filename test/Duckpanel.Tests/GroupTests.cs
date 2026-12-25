@@ -5,6 +5,51 @@ namespace Duckpanel.Tests;
 public sealed partial class DeliveryTests
 {
     [Fact]
+    public async Task ResetRefreshesCrashContext()
+    {
+        byte[] context = [];
+        options.CrashContext = bytes => context = bytes;
+        await using var c = Open();
+        c.Group("team", "old");
+        var before = JsonNode.Parse(context)!.AsObject();
+        Assert.True(before.ContainsKey("$groups"));
+        c.Reset();
+        var after = JsonNode.Parse(context)!.AsObject();
+        Assert.False(after.ContainsKey("$groups"));
+        Assert.NotEqual(before["$session_id"]!.ToString(), after["$session_id"]!.ToString());
+    }
+
+    [Fact]
+    public async Task RefusedGroupSetKeepsPreviousAccount()
+    {
+        await using var c = Open();
+        c.Group("team", "old");
+        string[] keys = ["$platform", "$os", "$os_version", "$locale", "$app_version", "$session_id"];
+        c.Register(keys.Concat(Enumerable.Range(0, 253 - keys.Length).Select(i => $"key{i}"))
+            .ToDictionary(key => key, _ => "value"));
+        c.Group("team", "new", new { plan = "pro" });
+        c.Track("check");
+        await c.FlushAsync();
+        Assert.Contains("duckpanel: more than 255 properties", warnings);
+        Assert.Equal("old", Props(Assert.Single(Events())).GetProperty("$groups").GetProperty("team").GetString());
+    }
+
+    [Fact]
+    public async Task CallerGroupsCannotOverrideRememberedAccounts()
+    {
+        await using var c = Open();
+        c.Group("team", "real");
+        var spoof = new Dictionary<string, object> { ["$groups"] = new { team = "fake" } };
+        c.Register(spoof);
+        Assert.Contains("duckpanel: $groups is reserved, ignored", warnings);
+        warnings.Clear();
+        c.Track("check", spoof);
+        await c.FlushAsync();
+        Assert.Contains("duckpanel: $groups is reserved, ignored", warnings);
+        Assert.Equal("real", Props(Assert.Single(Events())).GetProperty("$groups").GetProperty("team").GetString());
+    }
+
+    [Fact]
     public async Task GroupsSurviveRestartAndStayOffPerformanceEvents()
     {
         string id = new string('x', 254) + "😀";
