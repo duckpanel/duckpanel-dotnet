@@ -74,6 +74,24 @@ failed() {
     case $status in 401 | 409 | 503) exit 0 ;; esac
 }
 
+# upload <check fingerprint> <encoded name> <optional debug id> <file>
+upload() {
+    request "symbols/check?fingerprint=$1"
+    if [ "$status" = 200 ]; then
+        say "$label already there ($(sed -n 's/.*"state"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$temp/body" | head -n 1))"
+        return
+    fi
+    if [ "$status" != 404 ]; then
+        failed
+        return
+    fi
+    request "symbols?name=$2&fingerprint=$hash${3:+&debug_id=$3}" "$4"
+    case $status in
+    200 | 202) say "uploaded $label" ;;
+    *) failed ;;
+    esac
+}
+
 found=0
 for file in "$folder"/*.dSYM/Contents/Resources/DWARF/*; do
     [ -f "$file" ] || continue
@@ -86,21 +104,28 @@ for file in "$folder"/*.dSYM/Contents/Resources/DWARF/*; do
         continue
     fi
     hash=$(shasum -a 256 "$file" | cut -d ' ' -f 1)
-    request "symbols/check?fingerprint=$hash"
-    if [ "$status" = 200 ]; then
-        say "$label already there ($(sed -n 's/.*"state"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$temp/body" | head -n 1))"
-        continue
-    fi
-    if [ "$status" != 404 ]; then
-        failed
-        continue
-    fi
     encoded=$(printf %s "$name" | od -An -tx1 -v | tr -d ' \n' | sed 's/../%&/g')
-    request "symbols?name=$encoded&fingerprint=$hash" "$file"
-    case $status in
-    200 | 202) say "uploaded $label" ;;
-    *) failed ;;
-    esac
+    upload "$hash" "$encoded" "" "$file"
 done
 [ $found = 1 ] || say "no dSYMs in $folder"
+
+case ${DUCKPANEL_UPLOAD_LINE_MAP:-} in [Ff][Aa][Ll][Ss][Ee]) exit 0 ;; esac
+framework="$folder/UnityFramework.framework.dSYM"
+[ -d "$framework" ] || exit 0
+map="$(dirname "$0")/../Il2CppOutputProject/Source/il2cppOutput/Symbols/LineNumberMappings.json"
+if [ ! -f "$map" ]; then
+    say "no IL2CPP line map in the Xcode project; C# lines will be missing"
+    exit 0
+fi
+
+hash=$(shasum -a 256 "$map" 2>/dev/null | cut -d ' ' -f 1)
+[ -n "$hash" ] || exit 0
+# UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX (architecture) path
+xcrun dwarfdump --uuid "$framework" 2>/dev/null |
+    awk '$1 == "UUID:" { print tolower($2) }' |
+    grep -E '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' > "$temp/ids"
+while IFS= read -r id; do
+    label="LineNumberMappings.json ($id)"
+    upload "$hash-$id" LineNumberMappings.json "$id" "$map"
+done < "$temp/ids"
 exit 0

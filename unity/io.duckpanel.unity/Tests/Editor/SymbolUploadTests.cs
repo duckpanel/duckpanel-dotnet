@@ -23,7 +23,7 @@ namespace Duckpanel.Unity.Tests
         private Thread thread;
         private readonly List<string> requests = new List<string>();
         private string mapOption, existingMap;
-        private bool stopMap;
+        private bool stopMap, stopMapCheck;
         private int calls, puts, reject;
         private byte[] body;
         private readonly List<string> logs = new List<string>();
@@ -38,7 +38,7 @@ namespace Duckpanel.Unity.Tests
             requests.Clear();
             existingMap = null;
             mapOption = "false";
-            stopMap = false;
+            stopMap = stopMapCheck = false;
             logs.Clear();
             warnings.Clear();
             window.Clear();
@@ -66,7 +66,8 @@ namespace Duckpanel.Unity.Tests
         {
             Directory.CreateDirectory(folder);
             File.WriteAllText(Path.Combine(root, file + ".c"), "int main(void) { return 0; }");
-            string arch = file == "UnityPlayer" || file == "GameAssembly" ? "-arch arm64 -arch x86_64" : "";
+            string arch = file == "UnityPlayer" || file == "GameAssembly" || file == "UnityFramework"
+                ? "-arch arm64 -arch x86_64" : "";
             foreach (string args in new[]
             {
                 $"clang -g {arch} -c {file}.c -o {file}.o",
@@ -134,6 +135,8 @@ namespace Duckpanel.Unity.Tests
             }
             window.Enqueue(DateTime.UtcNow);
             string hash = request.QueryString["fingerprint"];
+            if (stopMapCheck && request.HttpMethod == "GET" && hash.StartsWith(Hash + "-"))
+                return (503, "unavailable " + Token);
             if (request.HttpMethod == "GET" && request.Url.AbsolutePath == "/v1/symbols/check")
                 return hash == existingMap || hash == fingerprint || state != null
                     ? (200, "{\"state\":\"" + (state ?? "ready") + "\"}") : (404, "");
@@ -664,9 +667,12 @@ namespace Duckpanel.Unity.Tests
             .FindForAssembly(typeof(SymbolUpload).Assembly).resolvedPath, "Editor", "upload-symbols.sh");
 
         // Runs the Xcode phase's uploader as Xcode would, with only the given duckpanel variables.
-        private int Sh(string token = Token, string enabled = null, string path = null)
+        private int Sh(string token = Token, string enabled = null, string path = null, string lineMap = null)
         {
-            var info = new ProcessStartInfo("/bin/sh", $"\"{Script}\" \"{url}\" \"{build}\"")
+            string script = Path.Combine(Directory.CreateDirectory(Path.Combine(build, "Duckpanel")).FullName,
+                "upload-symbols.sh");
+            File.Copy(Script, script, true);
+            var info = new ProcessStartInfo("/bin/sh", $"\"{script}\" \"{url}\" \"{build}\"")
             {
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
@@ -674,6 +680,8 @@ namespace Duckpanel.Unity.Tests
             };
             foreach (string key in new[] { "DUCKPANEL_UPLOAD_TOKEN", "DUCKPANEL_UPLOAD_SYMBOLS", "DUCKPANEL_URL" })
                 info.Environment.Remove(key);
+            info.Environment.Remove("DUCKPANEL_UPLOAD_LINE_MAP");
+            if (lineMap != null) info.Environment["DUCKPANEL_UPLOAD_LINE_MAP"] = lineMap;
             if (token != null) info.Environment["DUCKPANEL_UPLOAD_TOKEN"] = token;
             if (enabled != null) info.Environment["DUCKPANEL_UPLOAD_SYMBOLS"] = enabled;
             if (path != null) info.Environment["PATH"] = path + ":" + info.Environment["PATH"];
@@ -684,6 +692,61 @@ namespace Duckpanel.Unity.Tests
             foreach (string line in (output + error.Result).Split('\n'))
                 if (line.Length > 0) logs.Add(line);
             return process.ExitCode;
+        }
+
+        private string[] FrameworkIds()
+        {
+            MakeSymbols("UnityFramework", build);
+            Directory.Move(Path.Combine(build, "UnityFramework.dSYM"),
+                Path.Combine(build, "UnityFramework.framework.dSYM"));
+            var ids = Uuids("UnityFramework");
+            Assert.AreEqual(2, ids.Distinct().Count());
+            return ids;
+        }
+
+        private const string IosSymbols = "Il2CppOutputProject/Source/il2cppOutput/Symbols";
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ShFrameworkMap(bool cached)
+        {
+            var ids = FrameworkIds();
+            File.SetLastWriteTimeUtc(WriteMap(IosSymbols), DateTime.UtcNow.AddDays(-1));
+            if (cached) existingMap = Hash + "-" + ids[0];
+            Assert.AreEqual(0, Sh());
+            StringAssert.StartsWith("/v1/symbols?name=", requests[3]);
+            CollectionAssert.AreEqual(ids.SelectMany(id => cached && id == ids[0]
+                ? new[] { Check(id) } : new[] { Check(id), Put(id) }).ToArray(), requests.Skip(4).ToArray());
+            foreach (string id in ids)
+            {
+                string label = Map + " (" + id + ")";
+                CollectionAssert.Contains(logs, "duckpanel: " + (cached && id == ids[0]
+                    ? label + " already there (ready)" : "uploaded " + label));
+            }
+        }
+
+        [Test]
+        public void ShFrameworkMapUnavailable()
+        {
+            var ids = FrameworkIds();
+            WriteMap(IosSymbols);
+            stopMapCheck = true;
+            Assert.AreEqual(0, Sh());
+            Assert.AreEqual(Check(ids[0]), requests.Skip(4).Single());
+            StringAssert.Contains("HTTP 503 unavailable [redacted]", logs.Last());
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void ShFrameworkMapSkipped(bool disabled)
+        {
+            FrameworkIds();
+            if (disabled) WriteMap(IosSymbols);
+            Assert.AreEqual(0, Sh(lineMap: disabled ? "FaLsE" : null));
+            Assert.AreEqual(4, calls);
+            if (disabled) Assert.AreEqual(2, logs.Count);
+            else Assert.AreEqual("duckpanel: no IL2CPP line map in the Xcode project; C# lines will be missing",
+                logs.Skip(2).Single());
         }
 
         [Test]
