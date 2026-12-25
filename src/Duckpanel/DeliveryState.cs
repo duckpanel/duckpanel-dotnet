@@ -24,6 +24,7 @@ internal sealed class DeliveryState
     public string? AnonymousId { get; set; }
     public double? Sample { get; set; }
     public bool? OptedOut { get; set; }
+    public Dictionary<string, string> Groups { get; set; } = new();
     public Dictionary<string, object?> Super { get; set; } = new();
     public Queue<JsonValue> Pending { get; set; } = new();
     public List<Batch> Outbox { get; set; } = new();
@@ -99,6 +100,8 @@ internal sealed class Storage
             AnonymousId = (string?)map["AnonymousId"],
             Sample = map.TryGetValue("Sample", out var draw) && draw is double or long ? Convert.ToDouble(draw) : null,
             OptedOut = (bool?)map["OptedOut"],
+            Groups = map.GetValueOrDefault("Groups") is Dictionary<string, object?> groups
+                ? groups.ToDictionary(pair => pair.Key, pair => (string)pair.Value!) : new(),
             Super = (Dictionary<string, object?>)map["Super"]!,
             Dropped = checked((int)(long)map["Dropped"]!)
         };

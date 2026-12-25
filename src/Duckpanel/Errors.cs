@@ -174,6 +174,12 @@ public sealed partial class DuckpanelClient
         }
         else report["$session_id"] = previous?.GetValueOrDefault("$session_id") as string ?? nextSession;
         if (mechanism != "exception") report["$mechanism"] = mechanism;
+        report.Remove("$groups");
+        if (previousRun)
+        {
+            if (previous?.GetValueOrDefault("$groups") is JsonObject { Count: > 0 } groups) report["$groups"] = groups;
+        }
+        else if (state.Groups.Count > 0) report["$groups"] = state.Groups;
         report.Remove("$session_start");
         if (!previousRun) Mark(report, nextSession);
         var props = FitReport(report);

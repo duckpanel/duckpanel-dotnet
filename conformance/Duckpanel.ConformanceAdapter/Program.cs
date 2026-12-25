@@ -4,7 +4,7 @@ using System.Text.Json;
 using Duckpanel;
 
 bool native = Native.Available();
-var capabilities = new List<string> { "device_info", "app_version", "dev_environment", "storage", "sync_storage", "gzip", "exceptions", "instances", "await_flush", "network", "app_start", "screen_load", "hangs", "exit_reasons", "frames", "screenshot", "logs", "previous_run", "release_on_events", "session_start", "screen_on_events" };
+var capabilities = new List<string> { "device_info", "app_version", "dev_environment", "storage", "sync_storage", "gzip", "exceptions", "instances", "await_flush", "network", "app_start", "screen_load", "hangs", "exit_reasons", "frames", "screenshot", "logs", "previous_run", "release_on_events", "session_start", "screen_on_events", "groups" };
 if (native) capabilities.AddRange(["native_frames", "hang_errors"]);
 
 Console.WriteLine(JsonSerializer.Serialize(new
@@ -183,6 +183,8 @@ async Task<object?> Execute(string cmd, JsonElement input)
                 }
             }
             return null;
+        case "page":
+        case "click": throw new InvalidOperationException("unsupported");
         case "endpoint_name": return DuckpanelClient.EndpointName(Text("url"));
         case "route_name": return DuckpanelClient.RouteName(Text("route"));
         case "ttl_days":
@@ -265,6 +267,10 @@ async Task<object?> Execute(string cmd, JsonElement input)
         case "set_once": client.SetOnce(props); break;
         case "add":
             foreach (var property in props.EnumerateObject()) client.Increment(property.Name, property.Value.GetDouble());
+            break;
+        case "group":
+            client.Group(Text("type"), input.GetProperty("group_id").GetString(),
+                props.ValueKind == JsonValueKind.Undefined ? null : props);
             break;
         case "register": client.Register(props); break;
         case "reset": client.Reset(); break;

@@ -88,6 +88,7 @@ public sealed partial class DeliveryTests
         {
             first.RecoverNative();
             first.Screen("old");
+            first.Group("team", "old");
             for (int i = 0; i < 20; i++) first.Track("event" + i, new { value = new string('x', 1500) });
             var old = Parse(Encoding.UTF8.GetString(context));
             Assert.Equal("old", old.GetProperty("$screen_name").GetString());
@@ -103,6 +104,7 @@ public sealed partial class DeliveryTests
         options.Release = "new";
         options.CrashContext = _ => { };
         await using var client = Open();
+        client.Group("team", "new");
         client.Screen("new");
         client.RecoverNative();
         Assert.False(File.Exists(Previous));
@@ -112,7 +114,7 @@ public sealed partial class DeliveryTests
         Assert.Equal("$error", item.GetProperty("event").GetString());
         Assert.Equal(123456, item.GetProperty("time").GetInt64());
         var props = Props(item);
-        foreach (var key in new[] { "$screen_name", "$session_id", "$release", "$app_version", "$trail" })
+        foreach (var key in new[] { "$screen_name", "$session_id", "$release", "$app_version", "$trail", "$groups" })
             Assert.Equal(Parse(Encoding.UTF8.GetString(context)).GetProperty(key).GetRawText(), props.GetProperty(key).GetRawText());
         Assert.Equal("SIGSEGV", props.GetProperty("$error_type").GetString());
         Assert.Equal("Invalid memory access", props.GetProperty("$error_message").GetString());

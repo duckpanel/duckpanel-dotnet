@@ -77,6 +77,7 @@ public sealed partial class DuckpanelClient
                 ["app_version"] = automatic.GetValueOrDefault("$app_version"),
                 ["environment"] = Cut(environment),
                 ["session"] = session,
+                ["groups"] = state.Groups,
                 ["start"] = utcNow().ToUnixTimeMilliseconds()
             }));
             if (File.Exists(path)) File.Replace(path + ".tmp", path, null);
@@ -102,6 +103,7 @@ public sealed partial class DuckpanelClient
                 foreach (var key in new[] { "release", "app_version", "environment" })
                     if (run.GetValueOrDefault(key) is string value) identity["$" + key] = value;
                 if (run.GetValueOrDefault("session") is string sid) identity["$session_id"] = sid;
+                if (run.GetValueOrDefault("groups") is JsonObject { Count: > 0 } groups) identity["$groups"] = groups;
                 return ((int)id, start, identity);
             }
         }

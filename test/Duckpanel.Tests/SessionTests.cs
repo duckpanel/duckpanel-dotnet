@@ -54,27 +54,29 @@ public sealed partial class DeliveryTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task SessionMarkOrScreenCountsTowardPropertyLimit(bool screen)
+    [InlineData("mark")]
+    [InlineData("screen")]
+    [InlineData("groups")]
+    public async Task SessionFieldsCountTowardPropertyLimit(string field)
     {
-        // Override automatic keys so the merged map has exactly 255 properties before the mark or screen.
+        // Override automatic keys so the merged map has exactly 255 properties before the extra field.
         string[] keys = ["$platform", "$os", "$os_version", "$locale", "$app_version", "$session_id"];
         var properties = keys.Concat(Enumerable.Range(0, 255 - keys.Length).Select(i => $"key{i}"))
             .ToDictionary(key => key, _ => "value");
         await using var client = Open();
-        if (screen)
+        if (field != "mark")
         {
             client.Track("first");
-            client.Screen("Shop");
+            if (field == "groups") client.Group("team", "one");
+            else client.Screen("Shop");
         }
         client.Track("full", properties);
         client.Track("next");
         await client.FlushAsync();
         Assert.Contains("duckpanel: more than 255 properties", warnings);
-        var next = Assert.Single(Events().Skip(screen ? 1 : 0));
+        var next = Assert.Single(Events().Skip(field == "mark" ? 0 : 1));
         Assert.Equal("next", next.GetProperty("event").GetString());
-        if (!screen) Assert.True(Props(next).GetProperty("$session_start").GetBoolean());
+        if (field == "mark") Assert.True(Props(next).GetProperty("$session_start").GetBoolean());
     }
 
     [Fact]

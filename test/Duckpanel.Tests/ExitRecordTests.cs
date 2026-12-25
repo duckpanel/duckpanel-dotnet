@@ -27,7 +27,12 @@ public sealed partial class DeliveryTests
         options.Release = source == "unset" ? null : "old";
         options.AppVersion = source == "unset" ? "" : "1";
         options.Environment = "staging";
-        await LaunchExit(42);
+        options.ProcessId = 42;
+        await using (var first = Open())
+        {
+            first.RecoverNative();
+            first.Group("team", "old");
+        }
         if (source == "legacy") File.WriteAllText(RunFile, "{\"pid\":42,\"start\":1}");
         if (source == "null")
             File.WriteAllText(RunFile, """{"pid":42,"start":1,"release":null,"app_version":null,"session":null}""");
@@ -44,10 +49,13 @@ public sealed partial class DeliveryTests
         };
         options.ProcessId = 43;
         await using var client = Open();
+        client.Group("team", "new");
         client.Screen("startup");
         client.RecoverNative();
         await client.FlushAsync();
         var p = Props(Assert.Single(Events()));
+        if (source is "legacy" or "null") Assert.False(p.TryGetProperty("$groups", out _));
+        else Assert.Equal("old", p.GetProperty("$groups").GetProperty("team").GetString());
         Assert.False(p.TryGetProperty("$session_start", out _));
         Assert.Equal(source is "stone" or "handler" ? "signal" : "exit", p.GetProperty("$mechanism").GetString());
         if (source is "unset" or "legacy" or "null")

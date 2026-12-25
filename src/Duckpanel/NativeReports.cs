@@ -154,6 +154,7 @@ public sealed partial class DuckpanelClient
     private JsonObject NativeContext()
     {
         var context = new JsonObject { ["$session_id"] = session, ["$environment"] = Cut(environment), ["$trail"] = Crumbs() };
+        if (state.Groups.Count > 0) context["$groups"] = state.Groups;
         if (screenName != null) context["$screen_name"] = screenName;
         if (!string.IsNullOrEmpty(release)) context["$release"] = Cut(release!);
         if (automatic.GetValueOrDefault("$app_version") is string version) context["$app_version"] = Cut(version);
@@ -250,7 +251,8 @@ public sealed partial class DuckpanelClient
                 var context = crash.Context == null ? new JsonObject() : (JsonObject)Json.Read(crash.Context)!;
                 if (previous is { } savedRun)
                     foreach (var field in savedRun.Identity)
-                        if (context.GetValueOrDefault(field.Key) is not string) context[field.Key] = field.Value;
+                        if (field.Key == "$groups" ? context.GetValueOrDefault(field.Key) is not JsonObject
+                            : context.GetValueOrDefault(field.Key) is not string) context[field.Key] = field.Value;
                 Report(crash.Signal, crash.Message!, crash.Frames, false, null, true, crash.Modules, "signal",
                     crash.Time, context, previousRun: true);
             }

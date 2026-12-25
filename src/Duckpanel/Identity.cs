@@ -172,6 +172,7 @@ public sealed partial class DuckpanelClient
         lock (logRing) logRing.Clear();
         state.DistinctId = state.AnonymousId = Guid.NewGuid().ToString();
         state.Super.Clear();
+        state.Groups.Clear();
         session = Guid.NewGuid().ToString();
         lastEvent = null;
         trail.Clear();
@@ -190,6 +191,33 @@ public sealed partial class DuckpanelClient
         if (userId == state.DistinctId) return;
         state.DistinctId = userId;
         Record("$identify", new Dictionary<string, string?> { ["$anon_distinct_id"] = state.AnonymousId });
+    });
+
+    /// <summary>Remembers an account and optionally sets its properties. A null id forgets the account.</summary>
+    public void Group(string type, string? id, object? properties = null) => Persist(() =>
+    {
+        if (optedOut) return;
+        if (type == null || !Regex.IsMatch(type, @"^[a-z0-9_]{1,40}\z") ||
+            (id != null && (!Validation.ValidName(id) || (state.Groups.Count >= 5 && !state.Groups.ContainsKey(type)))))
+        {
+            Warn("duckpanel: invalid group or too many group types");
+            return;
+        }
+        Dictionary<string, object>? update = null;
+        if (properties != null)
+        {
+            if (Validation.Track("$group_set", properties, Warn, group: true) is not JsonValue values) return;
+            update = new Dictionary<string, object> { ["$group_type"] = type, ["$group_id"] = id!, ["$set"] = values };
+            if (Validation.Track("$group_set", update, Warn, group: true) == null) return;
+        }
+        if (id == null)
+        {
+            if (!state.Groups.Remove(type)) return;
+        }
+        else state.Groups[type] = id;
+        SaveCurrentRun();
+        PushContext();
+        if (id != null && update != null) Record("$group_set", update, group: true);
     });
 
     public void SetUserProperties(object properties) => Update("$set", properties);
@@ -250,7 +278,7 @@ public sealed partial class DuckpanelClient
         if (environment != "production") props["$environment"] = Cut(environment);
     }
 
-    private void Record(string eventName, object properties, object? ttl = null)
+    private void Record(string eventName, object properties, object? ttl = null, bool group = false)
     {
         if (Properties(properties) is not JsonValue caller)
         {
@@ -268,8 +296,9 @@ public sealed partial class DuckpanelClient
         merged["$session_id"] = nextSession;
         foreach (var property in (Dictionary<string, object?>)caller.Data!) merged[property.Key] = property.Value;
         DropReserved(merged);
+        if (state.Groups.Count > 0) merged["$groups"] = state.Groups;
         Mark(merged, nextSession);
-        if (Validation.Track(eventName, merged, Warn) is not JsonValue snapshot)
+        if (Validation.Track(eventName, merged, Warn, group: group) is not JsonValue snapshot)
         {
             dirty = true;
             state.Dropped++;
