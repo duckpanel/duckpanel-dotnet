@@ -234,7 +234,8 @@ def native(case, report, api):
     if api >= 31 and not tombstone:
         assert frames and modules[frames[0]["module"]]["name"] == game
         return detail
-    assert len(frames) >= 5, detail
+    # Below API 31 our handler's walk of a worker thread stops at the thread start (3 frames).
+    assert len(frames) >= (3 if api < 31 and case == "worker" else 5), detail
     for module in modules:
         name = module["name"]
         assert "/" not in name and int(module["base"], 16) < 2**39, module
@@ -248,7 +249,8 @@ def native(case, report, api):
     fault = frames[0]
     symbol = "fault_write"
     if case == "abort":
-        assert report["$error_message"] == "player probe", report["$error_message"]
+        # Only the tombstone (API 31+) carries the abort text; our handler's record says "Abort".
+        assert report["$error_message"] == ("player probe" if api >= 31 else "Abort"), report["$error_message"]
         # abort itself is in libc. Symbolize the first game caller.
         assert modules[fault["module"]]["name"] == "libc.so", fault
         fault = next(f for f in frames if modules[f["module"]]["name"] == game)
@@ -281,12 +283,13 @@ def check(case, api):
         events.write_text("")
         finish(launch("recover"))
         assert not errors(case), "duplicate report on relaunch"
+        print("INFO", case, "second relaunch sent nothing")
     summary = [(e["$mechanism"], e["$error_type"]) for e in reports]
     expected = {"java": ("exit", "CRASH"), "uncaught": ("exception", "NullReferenceException")}
     if api < 31 and case == "bypass":
-        print("INFO bypass expects no reports without a handler record or tombstone on API", api)
-        assert not reports, summary
-        return "no reports"
+        # No record of ours and no tombstone below API 31: Android's exit record is the one report.
+        assert summary == [("exit", "CRASH_NATIVE")], summary
+        return str(summary)
     if not crash and case != "uncaught":
         assert not reports, summary
         return "no reports"
