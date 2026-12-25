@@ -135,11 +135,14 @@ namespace Duckpanel.Unity.Tests
             }
             window.Enqueue(DateTime.UtcNow);
             string hash = request.QueryString["fingerprint"];
-            if (stopMapCheck && request.HttpMethod == "GET" && hash.StartsWith(Hash + "-"))
-                return (503, "unavailable " + Token);
             if (request.HttpMethod == "GET" && request.Url.AbsolutePath == "/v1/symbols/check")
-                return hash == existingMap || hash == fingerprint || state != null
+            {
+                string id = request.QueryString["debug_id"];
+                if (stopMapCheck && id != null) return (503, "unavailable " + Token);
+                string key = id == null ? hash : hash + "-" + CanonicalId(id);
+                return key == existingMap || key == fingerprint || state != null
                     ? (200, "{\"state\":\"" + (state ?? "ready") + "\"}") : (404, "");
+            }
             if (request.HttpMethod != "PUT" || request.Url.AbsolutePath != "/v1/symbols")
                 return (400, "wrong route");
             puts++;
@@ -220,7 +223,17 @@ namespace Duckpanel.Unity.Tests
             return ids;
         }
 
-        private static string Check(string id) => "/v1/symbols/check?fingerprint=" + Hash + "-" + id;
+        private static Guid CanonicalId(string id)
+        {
+            if (id.Contains("-")) return Guid.Parse(id);
+            string hex = id.PadRight(32, '0');
+            var bytes = new byte[16];
+            for (int i = 0; i < bytes.Length; i++)
+                bytes[i] = Convert.ToByte(hex.Substring(i * 2, 2), 16);
+            return new Guid(bytes);
+        }
+
+        private static string Check(string id) => "/v1/symbols/check?fingerprint=" + Hash + "&debug_id=" + id;
         private static string Put(string id) => "/v1/symbols?name=" + Map + "&fingerprint=" + Hash + "&debug_id=" + id;
 
         [Test]
@@ -304,6 +317,26 @@ namespace Duckpanel.Unity.Tests
                 Assert.AreEqual(4, calls);
                 StringAssert.Contains("no IL2CPP line map", warnings.Single());
             }
+        }
+
+        [Test]
+        public void AndroidCachedSymbolsAndMap()
+        {
+            mapOption = "true";
+            WriteMap();
+            byte[] bytes = Elf(".debug_info", 1);
+            using (var archive = ZipFile.Open(Archive, ZipArchiveMode.Create))
+            using (var entry = archive.CreateEntry("arm64-v8a/libil2cpp.so.dbg").Open())
+                entry.Write(bytes, 0, bytes.Length);
+            using var sha = SHA256.Create();
+            fingerprint = string.Concat(sha.ComputeHash(bytes).Select(b => b.ToString("x2")));
+            existingMap = Hash + "-b9ce0d01-26a7-6736-0000-000000000000";
+
+            Android();
+
+            Assert.AreEqual(0, puts, string.Join(", ", requests));
+            CollectionAssert.AreEqual(new[] { "/v1/symbols/check?fingerprint=" + fingerprint, Check("010dceb9a7263667") }, requests);
+            Assert.IsEmpty(warnings);
         }
 
         [TestCase("matching")]

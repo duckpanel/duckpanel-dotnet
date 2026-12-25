@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Android builds no longer re-upload an IL2CPP line map the server already has.
 - IL2CPP line maps add C# files and lines to crash and hang reports. With
   symbol uploads enabled, map generation defaults to on in Unity 6 and newer.
   Set `DUCKPANEL_UPLOAD_LINE_MAP=true` to opt in on older versions. Turning

@@ -88,8 +88,9 @@ namespace Duckpanel.Unity.Editor
                 bool Upload(string filename, string label, string hash, Stream file, Func<Stream> reopen,
                     string debugId = null)
                 {
-                    string key = debugId == null ? hash : hash + "-" + debugId;
-                    using var check = Send(client, "symbols/check?fingerprint=" + key, null);
+                    string checkQuery = "symbols/check?fingerprint=" + hash;
+                    if (debugId != null) checkQuery += "&debug_id=" + debugId;
+                    using var check = Send(client, checkQuery, null);
                     if (check.StatusCode == HttpStatusCode.OK)
                     {
                         using var json = check.Content.ReadAsStreamAsync().GetAwaiter().GetResult();

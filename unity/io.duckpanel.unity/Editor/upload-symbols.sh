@@ -74,9 +74,9 @@ failed() {
     case $status in 401 | 409 | 503) exit 0 ;; esac
 }
 
-# upload <check fingerprint> <encoded name> <optional debug id> <file>
+# upload <fingerprint> <encoded name> <optional debug id> <file>
 upload() {
-    request "symbols/check?fingerprint=$1"
+    request "symbols/check?fingerprint=$1${3:+&debug_id=$3}"
     if [ "$status" = 200 ]; then
         say "$label already there ($(sed -n 's/.*"state"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$temp/body" | head -n 1))"
         return
@@ -130,6 +130,6 @@ xcrun dwarfdump --uuid "$framework" 2>/dev/null |
     grep -E '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' > "$temp/ids"
 while IFS= read -r id; do
     label="LineNumberMappings.json ($id)"
-    upload "$hash-$id" LineNumberMappings.json "$id" "$map"
+    upload "$hash" LineNumberMappings.json "$id" "$map"
 done < "$temp/ids"
 exit 0

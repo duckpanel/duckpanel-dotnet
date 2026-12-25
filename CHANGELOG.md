@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Android builds no longer re-upload an IL2CPP line map the server already has.
 - Reports sent on a later launch now use only the earlier run's release, app
   version, environment, session, screen and breadcrumbs. Missing values are
   left out. If no breadcrumbs were saved, the report sends an empty list.
