@@ -12,7 +12,7 @@ internal sealed partial class NativeStack
 {
     internal string? Signal { get; private set; }
     internal string? Message { get; private set; }
-    internal int Code { get; private set; }
+    internal int? Code { get; private set; }
     internal long? Time { get; private set; }
     internal string? Context { get; private set; }
     internal JsonArray Frames { get; } = new();
@@ -32,12 +32,12 @@ internal sealed partial class NativeStack
         _ => throw new FormatException()
     };
 
-    internal static NativeStack? Parse(string record, Func<string, long?>? inode = null, string appRoot = "/data/app/", int? previousPid = null)
+    internal static NativeStack? Parse(string record, Func<string, long?>? inode = null, string appRoot = "/data/app/", int? previousPid = null, bool allowSample = true)
     {
         try
         {
             if (record.StartsWith("duckpanel-native 1\npid ", StringComparison.Ordinal))
-                return ParseAndroid(Encoding.UTF8.GetBytes(record), inode, appRoot, previousPid);
+                return ParseAndroid(Encoding.UTF8.GetBytes(record), inode, appRoot, previousPid, allowSample);
             if (record.Length > 262144) return null;
             using var lines = new StringReader(record);
             if (lines.ReadLine() != "duckpanel-native 1") return null;
@@ -214,12 +214,12 @@ public sealed partial class DuckpanelClient
         catch (Exception) { return null; }
     }
 
-    private string? ReadNative(string file)
+    private string? ReadNative(string file, int limit = 524288)
     {
         try
         {
             var info = new FileInfo(storage.FilePath(file));
-            return info.Exists && info.Length <= 524288 ? File.ReadAllText(info.FullName, new UTF8Encoding(false, true)) : null;
+            return info.Exists && info.Length <= limit ? File.ReadAllText(info.FullName, new UTF8Encoding(false, true)) : null;
         }
         catch (Exception) { return null; }
     }
@@ -239,7 +239,8 @@ public sealed partial class DuckpanelClient
         capturing = true;
         try
         {
-            var crash = ReadPrevious(processId == null ? null : previous?.Pid ?? 0);
+            int? previousPid = processId == null ? null : previous?.Pid ?? 0;
+            var crash = ReadPrevious(previousPid);
             if (crash is not { Signal: not null, Void: false } && previous is { } last &&
                 ReadNative("crash-mark") == last.Pid.ToString(CultureInfo.InvariantCulture)) return;
             var exit = previous is { } run ? ReadExit(run.Pid, run.Start) : null;
@@ -253,7 +254,8 @@ public sealed partial class DuckpanelClient
                 Report(crash.Signal, crash.Message!, crash.Frames, false, null, true, crash.Modules, "signal",
                     crash.Time, context, previousRun: true);
             }
-            else if (!ReportExit(exit, previous?.Identity) && ReadNative("hang.json") is string saved) RecoverHang(saved);
+            else if (!ReportExit(exit, previous?.Identity) && ReadNative("hang.json", NativeStack.AndroidLimit) is string saved)
+                RecoverHang(saved, previousPid);
         }
         finally
         {

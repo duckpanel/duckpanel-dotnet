@@ -10,6 +10,65 @@ public sealed partial class DeliveryTests
     private const string AndroidMaps = "1000-2000 r--p 0 08:01 9 /data/app/libil2cpp.so\n" +
         "2000-3000 r-xp 1000 08:01 9 /data/app/libil2cpp.so\n3000-4000 r-xp 0 08:01 9 /system/lib64/libc.so\n4000-5000 rw-p 0 00:00 0 [heap]\n";
 
+    private const string AndroidSample = Header + "pid 42\ntid 42\ntime 1234\ncontext 0\n\n";
+
+    [Fact]
+    public async Task AndroidSamplesRequireHangPathTimeAndFrames()
+    {
+        var sample = AndroidSample + AndroidFrames + AndroidMaps + "maps-end\n";
+        var stack = NativeStack.Parse(sample)!;
+        Assert.Null(stack.SignalNumber);
+        Assert.Null(stack.Code);
+        Assert.Null(stack.Signal);
+        Assert.Null(stack.Message);
+        Assert.Null(stack.FaultAddress);
+        Assert.Null(NativeStack.ReadRecord(Encoding.UTF8.GetBytes(sample), null, "/data/app/", 42));
+        options.NativeSampler = () => sample;
+        await using var client = Open();
+        client.SaveHang(sample.Replace("time 1234", "time bad"));
+        Assert.False(File.Exists(Saved));
+        client.SaveHang(sample.Replace(AndroidFrames, "frames-end\nmaps\n"));
+        Assert.False(File.Exists(Saved));
+    }
+
+    [Theory]
+    [InlineData("restart", "hang")]
+    [InlineData("finish", "hang")]
+    [InlineData("anr", "anr")]
+    [InlineData("crash", "signal")]
+    public async Task AndroidHang(string outcome, string mechanism)
+    {
+        var path = Path.Combine(directory.FullName, "libapp.so");
+        File.WriteAllBytes(path, AndroidElf(true));
+        options.AppRoot = directory.FullName;
+        options.Inode = file => file == path ? 9 : null;
+        options.ProcessId = 42;
+        var maps = AndroidMaps.Replace("/data/app/libil2cpp.so", path);
+        if (outcome == "restart") maps += string.Concat(Enumerable.Repeat("5000-6000 r-xp 0 08:01 0 /ignored\n", 16000));
+        options.NativeSampler = () => AndroidSample + AndroidFrames + maps + "maps-end\n";
+        await using (var client = Open())
+        {
+            client.RecoverNative();
+            client.Screen("play");
+            SaveHang(client);
+            Assert.True(File.Exists(Saved));
+            if (outcome == "finish") client.RecordHang(2500);
+            await client.FlushAsync();
+        }
+        if (outcome == "anr") options.ExitRecord = (_, start) => new ExitRecord { Reason = 6, Time = start };
+        if (outcome == "crash") File.WriteAllText(Previous, AndroidHeader + AndroidFrames + AndroidMaps);
+        await LaunchExit(50);
+        Assert.False(File.Exists(Saved));
+        var props = Props(Assert.Single(Events(), e => e.GetProperty("event").GetString() == "$error"));
+        Assert.Equal(mechanism, props.GetProperty("$mechanism").GetString());
+        if (mechanism != "hang") return;
+        Assert.Equal("Hang", props.GetProperty("$error_type").GetString());
+        Assert.Equal(outcome == "restart", props.GetProperty("$fatal").GetBoolean());
+        Assert.Equal("play", props.GetProperty("$screen_name").GetString());
+        Assert.True(props.GetProperty("$frames")[0].GetProperty("in_app").GetBoolean());
+        Assert.Equal("b30dceb9a7263667", props.GetProperty("$modules")[0].GetProperty("debug_id").GetString());
+    }
+
     [Theory]
     [InlineData(7, "SIGBUS", "Bus error")]
     [InlineData(31, "SIGSYS", "Bad system call")]

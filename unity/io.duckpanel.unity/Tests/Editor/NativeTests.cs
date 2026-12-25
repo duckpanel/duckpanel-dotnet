@@ -4,6 +4,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine.TestTools.Constraints;
@@ -57,9 +58,9 @@ namespace Duckpanel.Unity.Tests
             };
         }
 
-        private void Start(bool player = true)
+        private void Start(bool player = true, Architecture? architecture = null)
         {
-            native = new NativeCrashes(fake, player);
+            native = new NativeCrashes(fake, player, architecture);
             client = native.Init("key", options, (key, o) => new DuckpanelClient(key, o));
             host = DuckpanelBehaviour.Attach(client, false, native);
             client.SaveAndFlush();
@@ -331,20 +332,24 @@ namespace Duckpanel.Unity.Tests
             CollectionAssert.AreEqual(new[] { "duckpanel: native crash capture unavailable" }, warnings);
         }
 
-        [Test]
-        public void AndroidHooksWithoutSampling()
+        [TestCase(Architecture.Arm64, true)]
+        [TestCase(Architecture.Arm, false)]
+        [TestCase(Architecture.X64, false)]
+        public void AndroidHooks(Architecture architecture, bool samples)
         {
             fake = new AndroidFake();
-            Start();
+            Start(architecture: architecture);
             Assert.AreEqual(123, options.ProcessId);
             Assert.AreEqual(42, options.Inode("ok"));
             Assert.AreEqual(99, options.ExitRecord(1, 99).Time);
             Assert.IsNotNull(options.CrashContext);
-            Assert.IsNull(options.NativeSampler);
+            Assert.AreEqual(samples, options.NativeSampler != null);
             client.OptOut();
             client.OptIn();
             client.SaveAndFlush();
-            Assert.IsNull(native.Watchdog);
+            Assert.AreEqual(samples, native.Watchdog != null);
+            host.Tick(0, 1);
+            Assert.AreEqual(samples ? 1 : 0, fake.Main);
             Assert.IsNull(options.Inode("missing"));
             Assert.IsNull(options.Inode("missing"));
             CollectionAssert.AreEqual(new[] { "duckpanel: native crash capture unavailable" }, warnings);

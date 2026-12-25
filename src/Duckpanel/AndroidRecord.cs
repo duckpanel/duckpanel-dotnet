@@ -38,13 +38,13 @@ internal sealed partial class NativeStack
         try
         {
             return data.AsSpan().StartsWith(Encoding.ASCII.GetBytes("duckpanel-native 1\npid "))
-                ? ParseAndroid(data, inode, root, previousPid)
-                : Parse(StrictUtf8.GetString(data).TrimStart('\uFEFF'), inode, root, previousPid);
+                ? ParseAndroid(data, inode, root, previousPid, allowSample: false)
+                : Parse(StrictUtf8.GetString(data).TrimStart('\uFEFF'), inode, root, previousPid, allowSample: false);
         }
         catch (Exception) { return null; }
     }
 
-    private static NativeStack? ParseAndroid(byte[] data, Func<string, long?>? inode, string root, int? previousPid)
+    private static NativeStack? ParseAndroid(byte[] data, Func<string, long?>? inode, string root, int? previousPid, bool allowSample)
     {
         if (data.Length > AndroidLimit) return null;
         int pos = 0;
@@ -65,11 +65,16 @@ internal sealed partial class NativeStack
         int Number(string key) => int.Parse(Field(key), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
 
         Line(); // Magic checked by Parse.
-        var stack = new NativeStack { Pid = Number("pid "), Tid = Number("tid "), SignalNumber = Number("signal "), Code = Number("code ") };
+        var stack = new NativeStack { Pid = Number("pid "), Tid = Number("tid ") };
         if (stack.Pid <= 0 || stack.Tid <= 0 || previousPid != null && stack.Pid != previousPid) return null;
-        stack.SetAndroidSignal();
-        stack.FaultAddress = Field("fault ");
-        if (!Regex.IsMatch(stack.FaultAddress, @"^0x[0-9a-f]{1,16}$")) return null;
+        if (!allowSample || !data.AsSpan(pos).StartsWith(Encoding.ASCII.GetBytes("time ")))
+        {
+            stack.SignalNumber = Number("signal ");
+            stack.Code = Number("code ");
+            stack.SetAndroidSignal();
+            stack.FaultAddress = Field("fault ");
+            if (!Regex.IsMatch(stack.FaultAddress, @"^0x[0-9a-f]{1,16}$")) return null;
+        }
         stack.Time = long.Parse(Field("time "), CultureInfo.InvariantCulture);
         int size = Number("context ");
         if (size < 0 || size > 12288 || size > data.Length - pos) return null;

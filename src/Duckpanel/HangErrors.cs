@@ -97,7 +97,7 @@ public sealed partial class DuckpanelClient
     internal void SaveHang(string record, Func<bool>? current = null) => Persist(() =>
     {
         if (!CanSample || optedOut || current?.Invoke() == false ||
-            NativeStack.Parse(record) is not { Signal: null, Void: false } stack || stack.Frames.Count == 0) return;
+            NativeStack.Parse(record, inode, appRoot, processId) is not { Signal: null, Void: false } stack || stack.Frames.Count == 0) return;
         var context = NativeContext();
         long time = utcNow().ToUnixTimeMilliseconds();
         hang = (stack, context, time);
@@ -107,13 +107,13 @@ public sealed partial class DuckpanelClient
         else File.Move(path + ".tmp", path);
     });
 
-    private void RecoverHang(string saved)
+    private void RecoverHang(string saved, int? previousPid)
     {
         if (Json.Read(saved) is not JsonObject data || data.GetValueOrDefault("version") is not 1L ||
             data.GetValueOrDefault("time") is not long time || time < 0 ||
             data.GetValueOrDefault("context") is not JsonObject context ||
             data.GetValueOrDefault("record") is not string record ||
-            NativeStack.Parse(record) is not { Signal: null, Void: false } stack || stack.Frames.Count == 0 ||
+            NativeStack.Parse(record, inode, appRoot, previousPid) is not { Signal: null, Void: false } stack || stack.Frames.Count == 0 ||
             data.GetValueOrDefault("ms") is not (long or double)) return;
         double ms = Convert.ToDouble(data["ms"], CultureInfo.InvariantCulture);
         if (double.IsFinite(ms) && ms > 0) ReportHang(stack, context, time, ms, true);

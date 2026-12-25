@@ -74,7 +74,11 @@ namespace Duckpanel.Unity
             public void SetMain() => dp_set_main();
             public string Sample()
             {
+#if UNITY_ANDROID
+                var buffer = new byte[1024 * 1024];
+#else
                 var buffer = new byte[65536];
+#endif
                 int length = dp_sample_main(buffer, buffer.Length);
                 return length > 0 ? Encoding.UTF8.GetString(buffer, 0, length) : null;
             }
@@ -93,7 +97,13 @@ namespace Duckpanel.Unity
         private volatile HangWatchdog watchdog;
         internal HangWatchdog Watchdog => watchdog;
 
-        internal NativeCrashes(IPlugin plugin, bool player) => this.plugin = player ? plugin : null;
+        internal NativeCrashes(IPlugin plugin, bool player, Architecture? architecture = null)
+        {
+            this.plugin = player ? plugin : null;
+            if (this.plugin != null && (!(plugin is IAndroidPlugin) ||
+                (architecture ?? RuntimeInformation.ProcessArchitecture) == Architecture.Arm64))
+                Sampler = Sample;
+        }
 
         internal DuckpanelClient Init(string key, DuckpanelOptions options,
             Func<string, DuckpanelOptions, DuckpanelClient> create)
@@ -201,7 +211,7 @@ namespace Duckpanel.Unity
             catch (Exception) { Unavailable(); }
         }
 
-        private Func<string> Sampler => plugin is IAndroidPlugin ? null : (Func<string>)Sample;
+        private Func<string> Sampler { get; }
 
         private string Sample()
         {
