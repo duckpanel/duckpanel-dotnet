@@ -51,11 +51,12 @@ namespace Duckpanel.Unity.Editor
         }
 
         internal static void RunAndroid(string output, DateTime startUtc, bool export, Func<string, string> env,
-            Action<string, bool> logger, string unityVersion = null) =>
-            Run(null, output, null, env, logger, startUtc, export, unityVersion);
+            Action<string, bool> logger, string unityVersion = null, string projectRoot = null) =>
+            Run(null, output, null, env, logger, startUtc, export, unityVersion, projectRoot);
 
         internal static void Run(string folder, string app, string engine, Func<string, string> env,
-            Action<string, bool> logger, DateTime startUtc, bool export = false, string unityVersion = null)
+            Action<string, bool> logger, DateTime startUtc, bool export = false, string unityVersion = null,
+            string projectRoot = null)
         {
             string token = null;
             void Log(string message, bool warning = false)
@@ -128,9 +129,26 @@ namespace Duckpanel.Unity.Editor
                 bool disabled = bool.TryParse(env("DUCKPANEL_UPLOAD_LINE_MAP"), out bool option) && !option;
                 var mapIds = new HashSet<string>();
 
+                string BeeMap(string target) => Path.Combine(projectRoot ?? Directory.GetCurrentDirectory(),
+                    "Library/Bee/artifacts", target, "il2cppOutput/cpp/Symbols", mapName);
+
+                bool Fresh(string path) => File.Exists(path) && File.GetLastWriteTimeUtc(path) >= startUtc;
+
+                bool CurrentBackup(string path, string bee)
+                {
+                    if (Fresh(path)) return true;
+                    // Unchanged builds can preserve the original timestamp when copying from Bee.
+                    if (!File.Exists(path) || !File.Exists(bee)) return false;
+                    using var backup = File.OpenRead(path);
+                    using var current = File.OpenRead(bee);
+                    if (backup.Length != current.Length) return false;
+                    using var sha = SHA256.Create();
+                    return sha.ComputeHash(backup).SequenceEqual(sha.ComputeHash(current));
+                }
+
                 void UploadMaps(string path)
                 {
-                    if (!File.Exists(path) || File.GetLastWriteTimeUtc(path) <= startUtc)
+                    if (path == null)
                     {
                         if (LineMapArgument.Enabled(env, unityVersion ?? Application.unityVersion))
                             Log("no IL2CPP line map (LineNumberMappings.json) from this build; C# lines will be missing", true);
@@ -223,8 +241,8 @@ namespace Duckpanel.Unity.Editor
                     if (!disabled && mapIds.Count != 0)
                     {
                         string backup = Path.Combine(zip.DirectoryName, Path.GetFileNameWithoutExtension(app) + suffix, symbols, mapName);
-                        UploadMaps(File.Exists(backup) ? backup : Path.Combine(Path.GetDirectoryName(Application.dataPath),
-                            "Library/Bee/artifacts/Android/il2cppOutput/cpp/Symbols", mapName));
+                        string bee = BeeMap("Android");
+                        UploadMaps(CurrentBackup(backup, bee) ? backup : Fresh(bee) ? bee : null);
                     }
                     return;
                 }
@@ -242,10 +260,7 @@ namespace Duckpanel.Unity.Editor
                             continue;
                         }
 
-                        var ids = Path.GetFileName(path) == "GameAssembly.dylib" ? new HashSet<Guid>() : null;
-                        if (!MachO(path, ids)) continue;
-                        if (ids != null)
-                            foreach (var id in ids) mapIds.Add(id.ToString());
+                        if (!MachO(path, null)) continue;
                         using var file = File.OpenRead(path);
                         using var sha = SHA256.Create();
                         string hash = BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "").ToLowerInvariant();
@@ -256,13 +271,20 @@ namespace Duckpanel.Unity.Editor
                         Log(label + " upload failed (" + e.GetType().Name + ")", true);
                     }
                 }
-                if (!disabled && mapIds.Count != 0)
+                if (!disabled)
                 {
+                    // The recursive dSYM scan can include symbols from unrelated builds.
+                    string library = Path.Combine(app, "Contents/Frameworks/GameAssembly.dylib");
+                    var ids = new HashSet<Guid>();
+                    if (!File.Exists(library) || !MachO(library, ids) || ids.Count == 0) return;
+                    foreach (var id in ids) mapIds.Add(id.ToString());
+
+                    string bee = BeeMap("MacStandalonePlayerBuildProgram");
                     string preferred = Path.GetFileNameWithoutExtension(app) + suffix;
                     string map = Directory.EnumerateDirectories(folder, "*" + suffix)
                         .OrderByDescending(dir => Path.GetFileName(dir) == preferred)
                         .Select(dir => Path.Combine(dir, symbols, mapName))
-                        .FirstOrDefault(path => File.Exists(path) && File.GetLastWriteTimeUtc(path) > startUtc);
+                        .FirstOrDefault(path => CurrentBackup(path, bee));
                     UploadMaps(map);
                 }
             }

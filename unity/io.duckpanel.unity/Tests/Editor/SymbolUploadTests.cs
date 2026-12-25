@@ -171,7 +171,7 @@ namespace Duckpanel.Unity.Tests
             {
                 logs.Add(line);
                 if (warning) warnings.Add(line);
-            }, startUtc: DateTime.UtcNow.AddMinutes(-1), unityVersion: "6000.0");
+            }, startUtc: DateTime.UtcNow.AddMinutes(-1), unityVersion: "6000.0", projectRoot: root);
         }
 
         private void Android(bool export = false, string output = null)
@@ -183,7 +183,7 @@ namespace Duckpanel.Unity.Tests
                 {
                     logs.Add(line);
                     if (warning) warnings.Add(line);
-                }, unityVersion: "2022.3");
+                }, unityVersion: "2022.3", projectRoot: root);
         }
 
         private const string Map = "LineNumberMappings.json";
@@ -199,17 +199,109 @@ namespace Duckpanel.Unity.Tests
         {
             string source = MakeSymbols("GameAssembly", build);
             File.Move(source, source + ".dylib");
-            using var process = Process.Start(new ProcessStartInfo("xcrun", "dwarfdump --uuid GameAssembly")
+            string frameworks = Directory.CreateDirectory(Path.Combine(app, "Contents/Frameworks")).FullName;
+            File.Copy(Path.Combine(root, "GameAssembly"), Path.Combine(frameworks, "GameAssembly.dylib"));
+            var ids = Uuids("GameAssembly");
+            Assert.AreEqual(2, ids.Length);
+            return ids;
+        }
+
+        private string[] Uuids(string binary)
+        {
+            using var process = Process.Start(new ProcessStartInfo("xcrun", "dwarfdump --uuid " + binary)
                 { WorkingDirectory = root, UseShellExecute = false, RedirectStandardOutput = true });
             var ids = process.StandardOutput.ReadToEnd().Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries)
                 .Select(line => line.Split(' ')[1].ToLowerInvariant()).ToArray();
             process.WaitForExit();
-            Assert.AreEqual(2, ids.Length);
+            Assert.AreEqual(0, process.ExitCode);
             return ids;
         }
 
         private static string Check(string id) => "/v1/symbols/check?fingerprint=" + Hash + "-" + id;
         private static string Put(string id) => "/v1/symbols?name=" + Map + "&fingerprint=" + Hash + "&debug_id=" + id;
+
+        [Test]
+        public void OnlyBuiltAppIds()
+        {
+            mapOption = "true";
+            var ids = AssemblyIds();
+            string other = Uuids("Game").Single();
+            CollectionAssert.DoesNotContain(ids, other);
+            string dir = Path.Combine(build, "Other_BackUpThisFolder_ButDontShipItWithYourGame",
+                "GameAssembly.dSYM/Contents/Resources/DWARF");
+            File.Copy(dwarf, Path.Combine(Directory.CreateDirectory(dir).FullName, "GameAssembly.dylib"));
+            WriteMap();
+            Upload();
+            Assert.IsFalse(requests.Any(r => r.Contains(other)));
+            foreach (string id in ids) CollectionAssert.Contains(requests, Put(id));
+        }
+
+        [Test]
+        public void MacMapDisabled()
+        {
+            mapOption = "false";
+            AssemblyIds();
+            WriteMap();
+            Upload();
+            Assert.AreEqual(4, calls);
+            Assert.IsEmpty(warnings);
+        }
+
+        private void BeeMap(string target, string content, bool old)
+        {
+            string dir = Path.Combine(root, "Library/Bee/artifacts", target, "il2cppOutput/cpp/Symbols");
+            string path = Path.Combine(Directory.CreateDirectory(dir).FullName, Map);
+            File.WriteAllText(path, content);
+            if (old) File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(-1));
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void MacOldBackupMatchesBee(bool matches)
+        {
+            mapOption = "true";
+            var ids = AssemblyIds();
+            File.SetLastWriteTimeUtc(WriteMap(), DateTime.UtcNow.AddDays(-1));
+            BeeMap("MacStandalonePlayerBuildProgram", matches ? "{}" : "[]", true);
+            Upload();
+            if (matches)
+            {
+                foreach (string id in ids) CollectionAssert.Contains(requests, Put(id));
+                Assert.IsEmpty(warnings);
+            }
+            else
+            {
+                Assert.AreEqual(4, calls);
+                StringAssert.Contains("no IL2CPP line map", warnings.Single());
+            }
+        }
+
+        [TestCase("matching")]
+        [TestCase("different")]
+        [TestCase("missing")]
+        [TestCase("fresh")]
+        public void AndroidMapPerId(string backup)
+        {
+            mapOption = "true";
+            using (var archive = ZipFile.Open(Archive, ZipArchiveMode.Create))
+                foreach (string suffix in new[] { "", ".dbg" })
+                {
+                    using var entry = archive.CreateEntry("arm64-v8a/libil2cpp.so" + suffix).Open();
+                    byte[] bytes = Elf(suffix == "" ? ".symtab" : ".debug_info", 1);
+                    entry.Write(bytes, 0, bytes.Length);
+                }
+            if (backup != "missing")
+            {
+                string path = WriteMap();
+                if (backup == "different") File.WriteAllText(path, "[]");
+                if (backup != "fresh") File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(-1));
+            }
+            BeeMap("Android", backup == "fresh" ? "[]" : "{}", backup == "matching");
+            Android();
+            const string id = "010dceb9a7263667";
+            CollectionAssert.AreEqual(new[] { Check(id), Put(id) }, requests.Skip(2).ToArray());
+            Assert.IsEmpty(warnings);
+        }
 
         [TestCase(false)]
         [TestCase(true)]
