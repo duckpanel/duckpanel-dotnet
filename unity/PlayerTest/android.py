@@ -25,7 +25,6 @@ apk = root / "probe.apk"
 llvm = Path(os.environ["LLVM_BIN"])
 game = "libil2cpp.so"
 uploads = []
-ids = {}
 
 
 def failure(item):
@@ -82,32 +81,61 @@ def build():
     return started
 
 
-def verify_symbols(started, previous):
+def build_id(path):
+    notes = subprocess.check_output([llvm / "llvm-readelf", "-n", path], text=True)
+    match = re.search(r"Build ID:\s*([0-9a-f]+)", notes)
+    assert match, f"missing build id in {path.name}"
+    return match[1]
+
+
+def verify_symbols(started, previous, directory, rebuild):
+    archives = sorted(root.glob("*.symbols.zip"))
+    log = (root / "build.log").read_text(errors="replace")
+    if rebuild:
+        print(f"INFO rebuild start_ns={started} apk_mtime_ns={apk.stat().st_mtime_ns}")
+        for archive in archives:
+            print(f"INFO rebuild {archive.name} mtime_ns={archive.stat().st_mtime_ns}")
+        lines = log.replace(token, "[redacted]").splitlines()
+        context = {j for i, line in enumerate(lines) if "symbols" in line.lower()
+                   for j in range(max(0, i - 1), min(len(lines), i + 2))}
+        for j in sorted(context):
+            print(f"INFO rebuild log {j+1} {lines[j]}")
+
+    libraries = (game, "libunity.so")
+    with zipfile.ZipFile(apk) as player:
+        apk_ids = {name: build_id(Path(player.extract("lib/arm64-v8a/" + name, directory)))
+                   for name in libraries}
+
+    expected = []
+    found = {}
+    for archive in archives:
+        with zipfile.ZipFile(archive) as files:
+            found = {}
+            for entry in files.namelist():
+                if not entry.endswith((".so.dbg", ".so.sym", ".so")):
+                    continue
+                assert entry.startswith("arm64-v8a/"), entry
+                path = Path(files.extract(entry, directory))
+                name = re.sub(r"\.(dbg|sym)$", "", path.name)
+                found[name] = build_id(path)
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                expected.append((name, digest, digest))
+            if rebuild:
+                for name, actual in apk_ids.items():
+                    print(f"INFO rebuild {archive.name} {name} zip={found.get(name)} "
+                          f"apk={actual} match={found.get(name) == actual}")
+
+    assert "no symbols.zip" not in log, "post-build missed symbols.zip"
     for file in root.rglob("*.log"):
         assert token.encode() not in file.read_bytes(), f"token in {file.name}"
-    log = (root / "build.log").read_text(errors="replace")
-    assert "no symbols.zip" not in log, "post-build missed symbols.zip"
-    archive, = root.glob("*.symbols.zip")
+    archive, = archives
     stamp = archive.stat().st_mtime_ns
     print("INFO sizes APK", apk.stat().st_size, "symbols.zip", archive.stat().st_size, "bytes")
     assert stamp >= started and stamp > previous, "stale symbols.zip"
-    expected = []
-    with zipfile.ZipFile(archive) as files:
-        for entry in files.namelist():
-            if not entry.endswith((".so.dbg", ".so.sym", ".so")):
-                continue
-            assert entry.startswith("arm64-v8a/"), entry
-            path = Path(files.extract(entry, root))
-            name = re.sub(r"\.(dbg|sym)$", "", path.name)
-            notes = subprocess.check_output([llvm / "llvm-readelf", "-n", path], text=True)
-            match = re.search(r"Build ID:\s*([0-9a-f]+)", notes)
-            assert match, f"missing build id in {entry}"
-            ids[name] = match[1]
-            digest = hashlib.sha256(path.read_bytes()).hexdigest()
-            expected.append((name, digest, digest))
-    assert game in ids and "libunity.so" in ids, ids
+    assert all(found.get(name) == actual for name, actual in apk_ids.items()), (found, apk_ids)
     # Exact payload equality also proves that the uploaded ELF has the zip's build id.
     assert sorted(uploads) == sorted(expected), (uploads, expected)
+    return found
 
 
 def adb(*args, allow_missing=False):
@@ -213,7 +241,7 @@ def native(case, report):
     if case == "abort":
         # The core restores the arm64 return address. Look up the call instruction.
         pc -= 4
-    symbols = subprocess.check_output([llvm / "llvm-symbolizer", "--obj", root / "arm64-v8a/libil2cpp.so.dbg",
+    symbols = subprocess.check_output([llvm / "llvm-symbolizer", "--obj", symbol_dir / "arm64-v8a/libil2cpp.so.dbg",
                                        hex(pc)], text=True)
     assert symbol in symbols, (hex(pc), symbols)
     return detail + " " + symbol
@@ -249,7 +277,7 @@ def exercise(port):
     adb("wait-for-device")
     adb("shell", "settings", "put", "secure", "immersive_mode_confirmations", "confirmed")
     try:
-        installed = adb("install", "-r", apk)
+        installed = adb("install", "-r", device_apk)
         assert "Success" in installed, installed
         adb("reverse", "--no-rebind", port, port)
         try:
@@ -284,34 +312,32 @@ with HTTPServer(("127.0.0.1", 0), Fake) as server:
     failed = False
     try:
         build_only = sys.argv[2:] == ["--build-only"]
-        first = root / "first.apk"
-        saved = False
+        # Keep the first player and its symbols together until a replacement verifies.
+        device_apk, symbol_dir, ids = apk, root / "symbols", {}
         for item in ("symbols", "rebuild"):
+            rebuild = item == "rebuild"
             try:
                 previous = max((f.stat().st_mtime_ns for f in root.glob("*.symbols.zip")), default=0)
-                if item == "rebuild" and not build_only:
-                    shutil.copyfile(apk, first)
-                    saved = True
+                if rebuild and not build_only:
+                    device_apk = Path(shutil.copyfile(apk, root / "first.apk"))
                 started = build()
             except Exception:
                 failed = True
                 failure(item)
-                if item == "symbols" or build_only:
+                if not rebuild or build_only:
                     sys.exit(1)
-                # The first build's extracted symbols and IDs are still intact.
-                print("INFO device using first APK after rebuild failure")
-                if saved:
-                    first.replace(apk)
                 break
-            ids.clear()
             try:
-                verify_symbols(started, previous)
+                directory = root / item
+                verified = verify_symbols(started, previous, directory, rebuild)
+                device_apk, symbol_dir, ids = apk, directory, verified
                 print("PASS", item, ids)
             except Exception:
                 failed = True
                 failure(item)
         if not build_only:
             try:
+                print("INFO device", device_apk.name, "symbols", symbol_dir.name)
                 failed |= exercise(f"tcp:{server.server_port}")
             except Exception:
                 failed = True
