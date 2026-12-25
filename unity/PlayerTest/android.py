@@ -197,23 +197,37 @@ def stopped():
     return not adb("shell", "pidof", bundle, allow_missing=True)
 
 
-def errors(launches=1):
+def print_frames(case, report):
+    names = set()
+    for i, frame in enumerate(report["$frames"]):
+        name = report["$modules"][frame["module"]]["name"]
+        if frame["in_app"]:
+            names.add(name)
+        print(f"INFO {case} frame {i} module={name} in_app={frame['in_app']} addr={frame['addr']}")
+    print(f"INFO {case} in_app set={sorted(names)}")
+
+
+def errors(case, launches=1):
     batch = [json.loads(line) for line in events.read_text().splitlines()]
+    reports = [e["props"] for e in batch if e["event"] == "$error"]
+    for report in reports:
+        if report["$mechanism"] == "signal":
+            print_frames(case, report)
     assert sum(e["event"] == "ready" for e in batch) == launches, "missing or duplicate ready event"
-    return [e["props"] for e in batch if e["event"] == "$error"]
+    return reports
 
 
-def native(case, report):
+def native(case, report, api):
     frames, modules = report["$frames"], report["$modules"]
     # AndroidRecord only emits addresses. Named system frames require debuggerd.
     tombstone = any(f.get("function") for f in frames)
     detail = f"{'tombstone' if tombstone else 'handler'} frames={len(frames)}"
-    if case != "quick":
-        assert tombstone == (case != "fallback"), detail
+    if api < 31 or case != "quick":
+        assert tombstone == (api >= 31 and case != "fallback"), detail
     if case != "bypass":
         assert report["$screen_name"] == "Probe"
         assert any(c["message"] == "ready" for c in report["$trail"]), report["$trail"]
-    if not tombstone:
+    if api >= 31 and not tombstone:
         assert frames and modules[frames[0]["module"]]["name"] == game
         return detail
     assert len(frames) >= 5, detail
@@ -248,7 +262,7 @@ def native(case, report):
     return detail + " " + symbol
 
 
-def check(case):
+def check(case, api):
     events.write_text("")
     marker = launch(case)
     crash = case not in ("caught", "churn", "uncaught", "disabled")
@@ -258,24 +272,30 @@ def check(case):
         adb("shell", "am", "broadcast", "-a", "android.intent.action.CLOSE_SYSTEM_DIALOGS")
         marker = launch("recover", case, death if case == "quick" else None)
     finish(marker)
-    reports = errors(2 if crash else 1)
+    reports = errors(case, 2 if crash else 1)
     if crash or case == "uncaught":
         events.write_text("")
         finish(launch("recover"))
-        assert not errors(), "duplicate report on relaunch"
+        assert not errors(case), "duplicate report on relaunch"
     summary = [(e["$mechanism"], e["$error_type"]) for e in reports]
     expected = {"java": ("exit", "CRASH"), "uncaught": ("exception", "NullReferenceException")}
+    if api < 31 and case == "bypass":
+        print("INFO bypass expects no reports without a handler record or tombstone on API", api)
+        assert not reports, summary
+        return "no reports"
     if not crash and case != "uncaught":
         assert not reports, summary
         return "no reports"
     assert summary == [expected.get(case, ("signal", "SIGABRT" if case == "abort" else "SIGSEGV"))], summary
-    return str(summary) if case in expected else native(case, reports[0])
+    return str(summary) if case in expected else native(case, reports[0], api)
 
 
 def exercise(port):
     failed = False
     adb("start-server")
     adb("wait-for-device")
+    api = int(adb("shell", "getprop", "ro.build.version.sdk"))
+    print("INFO Android API", api)
     adb("shell", "settings", "put", "secure", "immersive_mode_confirmations", "confirmed")
     try:
         installed = adb("install", "-r", device_apk)
@@ -284,7 +304,7 @@ def exercise(port):
         try:
             for case in "main worker abort fallback bypass quick java caught churn uncaught disabled".split():
                 try:
-                    print("PASS", case, check(case))
+                    print("PASS", case, check(case, api))
                 except Exception:
                     failed = True
                     failure(case)
