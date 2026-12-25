@@ -114,7 +114,10 @@ public sealed class PlayerTest : MonoBehaviour
         launch = Extra("launch");
         var endpoint = Extra("endpoint");
         AndroidExitRecords.IgnoreTrace = Extra("previous") == "fallback";
-        const int hangMs = 0;
+        bool sample = scenario == "hang" || scenario == "hangdeep" || scenario == "hangsleep" ||
+                      scenario == "hangwait" || scenario == "hangkill" ||
+                      (scenario == "recover" && Extra("previous") == "hangkill");
+        int hangMs = sample ? 2000 : 0;
 #else
         var args = Environment.GetCommandLineArgs();
         int index = Array.IndexOf(args, "-probe");
@@ -174,6 +177,20 @@ public sealed class PlayerTest : MonoBehaviour
             case "main": fault_write(); break;
             case "worker": fault_worker(); break;
 #if UNITY_ANDROID && !UNITY_EDITOR
+            case "hangdeep": SpinDeep(40); break;
+            case "hangkill": SpinOuter(30); break;
+            case "hangoff": SpinOuter(3); break;
+            case "hangsleep":
+            case "hangwait":
+                var gate = new object();
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                if (scenario == "hangsleep")
+                    System.Threading.Thread.Sleep(3000);
+                else
+                    lock (gate) System.Threading.Monitor.Wait(gate, 3000);
+                timer.Stop();
+                Debug.Log($"elapsed {launch} ms={timer.ElapsedMilliseconds}");
+                break;
             case "quick":
             case "fallback": fault_write(); break;
             case "bypass": dp_uninstall(); fault_write(); break;
@@ -207,8 +224,26 @@ public sealed class PlayerTest : MonoBehaviour
 #endif
             case "kill": SpinOuter(scenario == "kill" ? 30 : 3); break;
         }
+#if UNITY_ANDROID && !UNITY_EDITOR
+        if (scenario.StartsWith("hang"))
+        {
+            var record = new System.IO.FileInfo(System.IO.Path.Combine(Application.persistentDataPath, "duckpanel", "hang.json"));
+            if (record.Exists) Debug.Log($"record {launch} bytes={record.Length}");
+        }
+#endif
         start = Time.realtimeSinceStartupAsDouble;
     }
+
+#if UNITY_ANDROID && !UNITY_EDITOR
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int SpinDeep(int depth)
+    {
+        if (depth == 0) return SpinOuter(3);
+        int result = SpinDeep(depth - 1);
+        GC.KeepAlive(depth); // Keep the recursive call out of tail position.
+        return result;
+    }
+#endif
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     static int Recurse(int n) => n == 0 ? 0 : 1 + Recurse(n - 1);

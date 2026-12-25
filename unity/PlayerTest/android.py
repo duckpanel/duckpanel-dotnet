@@ -140,17 +140,14 @@ def verify_symbols(started, previous, directory, rebuild):
 
 
 def adb(*args, allow_missing=False):
-    command = [os.environ["ADB"]]
-    if args != ("start-server",):
-        command.extend(["-s", os.environ["ANDROID_SERIAL"]])
-    command.extend(args)
+    command = [os.environ["ADB"], "-s", os.environ["ANDROID_SERIAL"], *args]
     serial = os.environ["ANDROID_SERIAL"]
     if args == ("wait-for-device",) and ":" in serial:
         # A restarted adb server forgets a device attached with `adb connect`; attach it again.
         subprocess.run([os.environ["ADB"], "connect", serial], capture_output=True, timeout=30)
     for attempt in range(2):
         result = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=90)
-        if (attempt or not result.returncode or args in (("start-server",), ("wait-for-device",))
+        if (attempt or not result.returncode or args == ("wait-for-device",)
                 or not re.search(r"device(?: \S+)? not found", result.stderr, re.I)):
             break
         adb("wait-for-device")
@@ -297,9 +294,76 @@ def check(case, api):
     return str(summary) if case in expected else native(case, reports[0], api)
 
 
+def hang_frames(case, report):
+    frames, modules = report["$frames"], report["$modules"]
+    assert len(frames) >= (2 if case in ("hangsleep", "hangwait") else 3), frames
+    assert report["$screen_name"] == "Probe"
+    assert any(c["message"] == "ready" for c in report["$trail"]), report["$trail"]
+    for module in modules:
+        if module["name"] in ids:
+            assert module["debug_id"] == ids[module["name"]], module
+    app = []
+    for i, frame in enumerate(frames):
+        module = modules[frame["module"]]
+        name = module["name"]
+        offset = int(frame["addr"], 16) - int(module["base"], 16)
+        assert frame["in_app"] is (name == game), frame
+        symbol = frame.get("function") or "?"
+        if name == game:
+            app.append((name, offset))
+            pc = offset - (4 if i else 0)
+            output = subprocess.check_output([llvm / "llvm-symbolizer", "--obj",
+                                              symbol_dir / "arm64-v8a/libil2cpp.so.dbg", hex(pc)], text=True)
+            symbol = output.partition("\n")[0].strip()
+            assert symbol and symbol != "??", (hex(pc), output)
+        print(f"INFO {case} frame {i} module={name} in_app={frame['in_app']} "
+              f"addr={frame['addr']} off={offset:#x} sym={symbol}")
+    assert app and game in ids, "missing game frames or symbols"
+    return (report["$error_type"], *app[:5])
+
+
+def check_hang(case, fingerprints):
+    events.write_text("")
+    marker = launch(case)
+    killed = case == "hangkill"
+    if killed:
+        time.sleep(4)
+        adb("shell", "am", "force-stop", bundle)
+        wait_for(stopped, "force-stop")
+        marker = launch("recover", case)
+    finish(marker)
+    log = adb("logcat", "-d", "-s", "Unity")
+    for size in re.findall(r"record " + marker + r" bytes=(\d+)", log):
+        print(f"INFO {case} hang.json bytes={size}")
+    if case in ("hangsleep", "hangwait"):
+        match = re.search(r"elapsed " + marker + r" ms=(\d+)", log)
+        assert match, "missing elapsed time"
+        print(f"INFO {case} elapsed={match[1]} ms")
+        assert int(match[1]) >= 3000, match[1]
+    reports = errors(case, 2 if killed else 1)
+    hangs = sum(json.loads(line)["event"] == "$hang" for line in events.read_text().splitlines())
+    summary = [(r["$mechanism"], r["$error_type"]) for r in reports]
+    if killed:
+        events.write_text("")
+        finish(launch("recover"))
+        assert not errors(case), "duplicate report on relaunch"
+        print("INFO", case, "second relaunch sent nothing")
+    else:
+        assert hangs == 1, (hangs, summary)
+    if case == "hangoff":
+        assert not reports, summary
+        return "one $hang, no reports"
+    assert summary == [("hang", "Hang")], summary
+    report = reports[0]
+    assert report["$handled"] is False and report["$fatal"] is killed, summary
+    fingerprint = hang_frames(case, report)
+    if not killed:
+        fingerprints[case] = fingerprint
+    return f"Hang fatal={killed} frames={len(report['$frames'])}"
+
+
 def exercise(port):
     failed = False
-    adb("start-server")
     adb("wait-for-device")
     api = int(adb("shell", "getprop", "ro.build.version.sdk"))
     print("INFO Android API", api)
@@ -309,9 +373,13 @@ def exercise(port):
         assert "Success" in installed, installed
         adb("reverse", "--no-rebind", port, port)
         try:
-            for case in "main worker abort fallback bypass quick java caught churn uncaught disabled".split():
+            fingerprints = {}
+            cases = ("main worker abort fallback bypass quick java caught churn uncaught disabled "
+                     "hang hangdeep hangsleep hangwait hangkill hangoff")
+            for case in cases.split():
                 try:
-                    print("PASS", case, check(case, api))
+                    detail = check_hang(case, fingerprints) if case.startswith("hang") else check(case, api)
+                    print("PASS", case, detail)
                 except Exception:
                     failed = True
                     failure(case)
@@ -319,6 +387,11 @@ def exercise(port):
                         adb("shell", "am", "force-stop", bundle)
                     except Exception:
                         failure(case + " cleanup")
+                if case == "hangwait":
+                    for name, fingerprint in fingerprints.items():
+                        print("INFO fingerprint", name, fingerprint)
+                    if len(fingerprints) == 4:
+                        print("INFO distinct issues among busy/deep/sleep/wait:", len(set(fingerprints.values())))
         finally:
             adb("reverse", "--remove", port)
     finally:
