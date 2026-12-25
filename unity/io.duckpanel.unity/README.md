@@ -380,8 +380,9 @@ once per machine. Later builds are incremental. The Xcode project grows by
 about 4 MB. Shipped sizes were effectively unchanged in our tests. The macOS
 and iOS apps stayed the same size and the APK grew by 8 bytes.
 
-IL2CPP writes `Symbols/LineNumberMappings.json`. Even on older versions,
-Duckpanel can upload an existing map unless you explicitly disable it.
+IL2CPP writes `Symbols/LineNumberMappings.json`. Duckpanel uploads a map
+only when it enabled source mapping for this build or the project already
+sets `--emit-source-mapping`.
 
 - On macOS, the Editor uploads it once per `GameAssembly.dylib` UUID.
 - On Android, it uploads it once per `libil2cpp.so` build ID (one per ABI)
@@ -390,8 +391,9 @@ Duckpanel can upload an existing map unless you explicitly disable it.
   `UnityFramework` UUID. It needs the framework dSYM.
 
 Missing or stale maps and upload errors don't fail the build. The Editor
-warns if it expects a map and finds no current one. Xcode checks for the
-file but doesn't check its age. Uploads retry HTTP 429 once. HTTP 401, 409
+warns if it expects a map and finds no current one. The Xcode phase skips
+maps left from an earlier Unity build by checking the SHA-256 recorded
+during export. Uploads retry HTTP 429 once. HTTP 401, 409
 or 503 logs a warning and stops uploads for that run.
 
 #### Exported Gradle projects and CI without the Editor upload step

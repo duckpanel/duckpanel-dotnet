@@ -39,10 +39,10 @@ namespace Duckpanel.Unity.Editor
                 string app = summary.outputPath;
                 if (summary.platform == BuildTarget.Android)
                     RunAndroid(app, summary.buildStartedAt.ToUniversalTime(), EditorUserBuildSettings.exportAsGoogleAndroidProject,
-                        Environment.GetEnvironmentVariable, Logger);
+                        Environment.GetEnvironmentVariable, Logger, mapped: LineMapBuild.Mapped(report));
                 else if (summary.platform == BuildTarget.StandaloneOSX)
                     Run(Path.GetDirectoryName(app), app, null, Environment.GetEnvironmentVariable, Logger,
-                        summary.buildStartedAt.ToUniversalTime());
+                        summary.buildStartedAt.ToUniversalTime(), mapped: LineMapBuild.Mapped(report));
             }
             catch (Exception)
             {
@@ -51,12 +51,12 @@ namespace Duckpanel.Unity.Editor
         }
 
         internal static void RunAndroid(string output, DateTime startUtc, bool export, Func<string, string> env,
-            Action<string, bool> logger, string unityVersion = null, string projectRoot = null) =>
-            Run(null, output, null, env, logger, startUtc, export, unityVersion, projectRoot);
+            Action<string, bool> logger, string unityVersion = null, string projectRoot = null, bool mapped = false) =>
+            Run(null, output, null, env, logger, startUtc, export, unityVersion, projectRoot, mapped);
 
         internal static void Run(string folder, string app, string engine, Func<string, string> env,
             Action<string, bool> logger, DateTime startUtc, bool export = false, string unityVersion = null,
-            string projectRoot = null)
+            string projectRoot = null, bool mapped = false)
         {
             string token = null;
             void Log(string message, bool warning = false)
@@ -179,7 +179,7 @@ namespace Duckpanel.Unity.Editor
                     {
                         string map = Path.Combine(app, "unityLibrary/src/main/Il2CppOutputProject/Source", symbols, mapName);
                         Log("exported Gradle project; use the Duckpanel CLI to upload Android symbols" +
-                            (!disabled && File.Exists(map) ? " and " + map : ""));
+                            (!disabled && mapped && File.Exists(map) ? " and " + map : ""));
                         return;
                     }
                     var backend = PlayerSettings.GetScriptingBackend(UnityEditor.Build.NamedBuildTarget.Android);
@@ -240,6 +240,7 @@ namespace Duckpanel.Unity.Editor
                     }
                     if (!disabled && mapIds.Count != 0)
                     {
+                        if (!mapped) { UploadMaps(null); return; }
                         string backup = Path.Combine(zip.DirectoryName, Path.GetFileNameWithoutExtension(app) + suffix, symbols, mapName);
                         string bee = BeeMap("Android");
                         UploadMaps(CurrentBackup(backup, bee) ? backup : Fresh(bee) ? bee : null);
@@ -279,6 +280,7 @@ namespace Duckpanel.Unity.Editor
                     if (!File.Exists(library) || !MachO(library, ids) || ids.Count == 0) return;
                     foreach (var id in ids) mapIds.Add(id.ToString());
 
+                    if (!mapped) { UploadMaps(null); return; }
                     string bee = BeeMap("MacStandalonePlayerBuildProgram");
                     string preferred = Path.GetFileNameWithoutExtension(app) + suffix;
                     string map = Directory.EnumerateDirectories(folder, "*" + suffix)

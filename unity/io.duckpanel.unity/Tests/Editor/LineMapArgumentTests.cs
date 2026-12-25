@@ -39,6 +39,42 @@ namespace Duckpanel.Unity.Tests
                 PlayerSettings.SetAdditionalIl2CppArgs(original);
         }
 
+        [Test]
+        public void FailedHookRestoresAndWarnsOnce()
+        {
+            map = new LineMapArgument(() => args, value =>
+            {
+                args = value;
+                if (value != "") throw new Exception("private");
+            }, warnings.Add, "Duckpanel.Test.LineMap.");
+            map.Guard(() => map.Apply("failed", true));
+            Assert.False(map.Pending);
+            Assert.AreEqual("", args);
+            CollectionAssert.AreEqual(new[] { "duckpanel: could not enable IL2CPP line mapping" }, warnings);
+        }
+
+        [Test]
+        public void SaveRestoresOnlyWhenIdle()
+        {
+            map.Apply("save", true);
+            LineMapSave.BeforeSave(true, map);
+            Assert.True(map.Pending);
+            LineMapSave.BeforeSave(false, map);
+            Assert.False(map.Pending);
+            Assert.AreEqual("", args);
+        }
+
+        [Test]
+        public void MappingSurvivesRestoreForOneBuild()
+        {
+            map.Apply("current", true);
+            map.Restore();
+            Assert.True(Create().Mapped("current"));
+            Assert.False(Create().Mapped("next"));
+            args = "--emit-source-mapping";
+            Assert.True(Create().Mapped("next"));
+        }
+
         [TestCase("", "--emit-source-mapping")]
         [TestCase(" --foo ", " --foo  --emit-source-mapping")]
         [TestCase("--emit-source-mapping-extra", "--emit-source-mapping-extra --emit-source-mapping")]

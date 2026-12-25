@@ -161,7 +161,7 @@ namespace Duckpanel.Unity.Tests
             return (202, "");
         }
 
-        private void Upload(string token = Token, string enabled = null)
+        private void Upload(string token = Token, string enabled = null, bool mapped = true)
         {
             SymbolUpload.Run(build, app, root, key => key switch
             {
@@ -174,10 +174,10 @@ namespace Duckpanel.Unity.Tests
             {
                 logs.Add(line);
                 if (warning) warnings.Add(line);
-            }, startUtc: DateTime.UtcNow.AddMinutes(-1), unityVersion: "6000.0", projectRoot: root);
+            }, startUtc: DateTime.UtcNow.AddMinutes(-1), unityVersion: "6000.0", projectRoot: root, mapped: mapped);
         }
 
-        private void Android(bool export = false, string output = null)
+        private void Android(bool export = false, string output = null, bool mapped = true)
         {
             SymbolUpload.RunAndroid(output ?? Path.Combine(build, "Game.aab"), DateTime.UtcNow.AddMinutes(-1),
                 export, key => key == "DUCKPANEL_UPLOAD_LINE_MAP" ? mapOption :
@@ -186,7 +186,7 @@ namespace Duckpanel.Unity.Tests
                 {
                     logs.Add(line);
                     if (warning) warnings.Add(line);
-                }, unityVersion: "2022.3", projectRoot: root);
+                }, unityVersion: "2022.3", projectRoot: root, mapped: mapped);
         }
 
         private const string Map = "LineNumberMappings.json";
@@ -237,6 +237,33 @@ namespace Duckpanel.Unity.Tests
             Upload();
             Assert.IsFalse(requests.Any(r => r.Contains(other)));
             foreach (string id in ids) CollectionAssert.Contains(requests, Put(id));
+        }
+
+        [Test]
+        public void MacWithoutMappingSkipsFreshFile()
+        {
+            mapOption = "true";
+            AssemblyIds();
+            WriteMap();
+            Upload(mapped: false);
+            Assert.AreEqual(4, calls);
+            StringAssert.Contains("no IL2CPP line map", warnings.Single());
+        }
+
+        [Test]
+        public void AndroidWithoutMappingSkipsFreshFile()
+        {
+            mapOption = null;
+            WriteMap();
+            using (var archive = ZipFile.Open(Archive, ZipArchiveMode.Create))
+            {
+                using var entry = archive.CreateEntry("1/libil2cpp.so.sym").Open();
+                byte[] bytes = Elf(".symtab", 1);
+                entry.Write(bytes, 0, bytes.Length);
+            }
+            Android(mapped: false);
+            Assert.AreEqual(2, calls);
+            Assert.IsEmpty(warnings);
         }
 
         [Test]
@@ -712,6 +739,7 @@ namespace Duckpanel.Unity.Tests
         {
             var ids = FrameworkIds();
             File.SetLastWriteTimeUtc(WriteMap(IosSymbols), DateTime.UtcNow.AddDays(-1));
+            SymbolUploadIos.MarkMap(build, true);
             if (cached) existingMap = Hash + "-" + ids[0];
             Assert.AreEqual(0, Sh());
             StringAssert.StartsWith("/v1/symbols?name=", requests[3]);
@@ -725,11 +753,26 @@ namespace Duckpanel.Unity.Tests
             }
         }
 
+        [TestCase(true)]
+        [TestCase(false)]
+        public void ShRejectsPreviousExport(bool missing)
+        {
+            FrameworkIds();
+            string path = WriteMap(IosSymbols);
+            SymbolUploadIos.MarkMap(build, true);
+            if (missing) SymbolUploadIos.MarkMap(build, false);
+            else File.WriteAllText(path, "[]");
+            Assert.AreEqual(0, Sh());
+            Assert.AreEqual(4, calls);
+            Assert.AreEqual("duckpanel: line map is from an earlier Unity build; not uploaded", logs.Skip(2).Single());
+        }
+
         [Test]
         public void ShFrameworkMapUnavailable()
         {
             var ids = FrameworkIds();
             WriteMap(IosSymbols);
+            SymbolUploadIos.MarkMap(build, true);
             stopMapCheck = true;
             Assert.AreEqual(0, Sh());
             Assert.AreEqual(Check(ids[0]), requests.Skip(4).Single());

@@ -119,7 +119,11 @@ if [ ! -f "$map" ]; then
 fi
 
 hash=$(shasum -a 256 "$map" 2>/dev/null | cut -d ' ' -f 1)
-[ -n "$hash" ] || exit 0
+marker="$(dirname "$0")/line-map.sha256"
+if [ -z "$hash" ] || [ ! -f "$marker" ] || [ "$(cat "$marker" 2>/dev/null)" != "$hash" ]; then
+    say "line map is from an earlier Unity build; not uploaded"
+    exit 0
+fi
 # UUID: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX (architecture) path
 xcrun dwarfdump --uuid "$framework" 2>/dev/null |
     awk '$1 == "UUID:" { print tolower($2) }' |

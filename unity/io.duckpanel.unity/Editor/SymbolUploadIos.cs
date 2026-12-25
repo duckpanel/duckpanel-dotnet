@@ -28,11 +28,25 @@ namespace Duckpanel.Unity.Editor
                 {
                     if (warning) Debug.LogWarning(line);
                     else Debug.Log(line);
-                });
+                }, LineMapBuild.Mapped(report));
         }
 
-        internal static void Run(string xcode, Func<string, string> env, Action<string, bool> logger)
+        internal static void MarkMap(string xcode, bool mapped)
         {
+            string marker = Path.Combine(xcode, Folder, "line-map.sha256");
+            if (File.Exists(marker)) File.Delete(marker);
+            string map = Path.Combine(xcode, "Il2CppOutputProject/Source/il2cppOutput/Symbols/LineNumberMappings.json");
+            if (!mapped || !File.Exists(map)) return;
+            using var file = File.OpenRead(map);
+            using var sha = System.Security.Cryptography.SHA256.Create();
+            Directory.CreateDirectory(Path.Combine(xcode, Folder));
+            File.WriteAllText(marker, BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "").ToLowerInvariant());
+        }
+
+        internal static void Run(string xcode, Func<string, string> env, Action<string, bool> logger, bool mapped = false)
+        {
+            try { MarkMap(xcode, mapped); }
+            catch { logger("duckpanel: could not update IL2CPP line map marker", true); }
             try
             {
                 if (string.Equals(env("DUCKPANEL_UPLOAD_SYMBOLS"), "false", StringComparison.OrdinalIgnoreCase))

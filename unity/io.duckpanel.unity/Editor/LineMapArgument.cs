@@ -46,18 +46,44 @@ namespace Duckpanel.Unity.Editor
             Restore();
             if (!enabled) return false;
             var original = get() ?? "";
-            foreach (var arg in original.Split((char[])null, StringSplitOptions.RemoveEmptyEntries))
-                if (arg == Flag || arg == "\"" + Flag + "\"") return false;
+            if (HasFlag(original)) return false;
 
             var next = original.Length == 0 ? Flag : original + " " + Flag;
             SessionState.SetString(prefix + "Original", original);
             SessionState.SetString(prefix + "Applied", next);
             SessionState.SetString(prefix + "Build", build);
             set(next);
+            SessionState.SetString(prefix + "Mapped", build);
             return true;
         }
 
-        internal void Restore()
+        static bool HasFlag(string original)
+        {
+            foreach (var arg in original.Split((char[])null, StringSplitOptions.RemoveEmptyEntries))
+                if (arg == Flag || arg == "\"" + Flag + "\"") return true;
+            return false;
+        }
+
+        internal bool Mapped(string build)
+        {
+            try { return SessionState.GetString(prefix + "Mapped", "") == build || HasFlag(get() ?? ""); }
+            catch { return false; }
+        }
+
+        internal void Guard(Action action)
+        {
+            try { action(); }
+            catch
+            {
+                Restore(false);
+                try { warn("duckpanel: could not enable IL2CPP line mapping"); }
+                catch { }
+            }
+        }
+
+        internal void Restore() => Restore(true);
+
+        void Restore(bool log)
         {
             string warning = null;
             try
@@ -77,11 +103,11 @@ namespace Duckpanel.Unity.Editor
                     SessionState.EraseString(prefix + "Applied");
                 }
             }
-            catch (Exception e)
+            catch (Exception)
             {
-                warning = "duckpanel: could not restore IL2CPP arguments: " + e.Message;
+                warning = "duckpanel: could not restore IL2CPP arguments";
             }
-            if (warning != null)
+            if (log && warning != null)
             {
                 try { warn(warning); }
                 catch { } // Even a failing log handler must not interrupt saving or shutdown.
@@ -138,32 +164,49 @@ namespace Duckpanel.Unity.Editor
         public int callbackOrder => int.MinValue;
 
         // A failed build can leave the flag in memory until Unity saves settings after preprocess.
-        public void OnPreprocessBuild(BuildReport report) => Argument.Restore();
+        public void OnPreprocessBuild(BuildReport report)
+        {
+            Argument.Restore();
+            Argument.Guard(() => SessionState.EraseString("Duckpanel.LineMap.Mapped"));
+        }
+
+        internal static bool Mapped(BuildReport report) =>
+            Argument.Mapped(report.summary.buildStartedAt.Ticks.ToString(CultureInfo.InvariantCulture));
+
         public void OnBeforeRun(BuildReport report, UnityLinkerBuildPipelineData data) { }
         public void OnAfterRun(BuildReport report, UnityLinkerBuildPipelineData data) { }
         public void OnPostprocessBuild(BuildReport report) => Argument.Restore();
 
         public string GenerateAdditionalLinkXmlFile(BuildReport report, UnityLinkerBuildPipelineData data)
         {
-            var summary = report.summary;
-            var id = summary.buildStartedAt.Ticks.ToString(CultureInfo.InvariantCulture);
-            if (Argument.Apply(id, LineMapArgument.Enabled(Environment.GetEnvironmentVariable, Application.unityVersion)
-                && NeedsMapping(summary.platform, PlayerSettings.GetScriptingBackend, HasFileLines,
-                    summary.platform == BuildTarget.StandaloneOSX &&
-                    EditorUserBuildSettings.standaloneBuildSubtarget == StandaloneBuildSubtarget.Server)))
+            var argument = Argument;
+            argument.Guard(() =>
             {
-                EditorApplication.delayCall += RestoreWhenIdle;
-                Debug.Log("duckpanel: IL2CPP line map on (--emit-source-mapping added for this build)");
-            }
+                var summary = report.summary;
+                var id = summary.buildStartedAt.Ticks.ToString(CultureInfo.InvariantCulture);
+                if (argument.Apply(id, LineMapArgument.Enabled(Environment.GetEnvironmentVariable, Application.unityVersion)
+                    && NeedsMapping(summary.platform, PlayerSettings.GetScriptingBackend, HasFileLines,
+                        summary.platform == BuildTarget.StandaloneOSX &&
+                        EditorUserBuildSettings.standaloneBuildSubtarget == StandaloneBuildSubtarget.Server)))
+                {
+                    EditorApplication.delayCall += RestoreWhenIdle;
+                    Debug.Log("duckpanel: IL2CPP line map on (--emit-source-mapping added for this build)");
+                }
+            });
             return null;
         }
     }
 
     internal sealed class LineMapSave : AssetModificationProcessor
     {
+        internal static void BeforeSave(bool building, LineMapArgument argument)
+        {
+            if (!building) argument.Restore();
+        }
+
         static string[] OnWillSaveAssets(string[] paths)
         {
-            if (!BuildPipeline.isBuildingPlayer) LineMapBuild.Argument.Restore();
+            BeforeSave(BuildPipeline.isBuildingPlayer, LineMapBuild.Argument);
             return paths;
         }
     }
