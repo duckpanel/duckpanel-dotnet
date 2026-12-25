@@ -36,7 +36,8 @@ public sealed partial class DeliveryTests
     [InlineData("finish", "hang")]
     [InlineData("anr", "anr")]
     [InlineData("crash", "signal")]
-    public async Task AndroidHang(string outcome, string mechanism)
+    [InlineData("stale", null)]
+    public async Task AndroidHang(string outcome, string? mechanism)
     {
         var path = Path.Combine(directory.FullName, "libapp.so");
         File.WriteAllBytes(path, AndroidElf(true));
@@ -57,8 +58,15 @@ public sealed partial class DeliveryTests
         }
         if (outcome == "anr") options.ExitRecord = (_, start) => new ExitRecord { Reason = 6, Time = start };
         if (outcome == "crash") File.WriteAllText(Previous, AndroidHeader + AndroidFrames + AndroidMaps);
+        // A saved hang from another process than the previous run is not that run's hang.
+        if (outcome == "stale") File.WriteAllText(Saved, File.ReadAllText(Saved).Replace("pid 42", "pid 41"));
         await LaunchExit(50);
         Assert.False(File.Exists(Saved));
+        if (mechanism == null)
+        {
+            Assert.DoesNotContain(Events(), e => e.GetProperty("event").GetString() == "$error");
+            return;
+        }
         var props = Props(Assert.Single(Events(), e => e.GetProperty("event").GetString() == "$error"));
         Assert.Equal(mechanism, props.GetProperty("$mechanism").GetString());
         if (mechanism != "hang") return;
