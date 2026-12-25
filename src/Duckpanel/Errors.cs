@@ -180,6 +180,7 @@ public sealed partial class DuckpanelClient
         session = nextSession;
         lastEvent = now;
         SubmitReport(Wire.Event("$error", eventTime ?? time, state.DistinctId, props, lifetime?.EventDays(now)));
+        if (!previousRun) markedSession = nextSession;
         if (fatal && mechanism == "exception" && processId != null) markFatal = true;
     }
 

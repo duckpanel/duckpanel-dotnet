@@ -231,7 +231,6 @@ public sealed partial class DuckpanelClient
     {
         if (markedSession == nextSession) return;
         properties["$session_start"] = true;
-        markedSession = nextSession;
     }
 
     public void Register(object properties) => Persist(() =>
@@ -268,13 +267,13 @@ public sealed partial class DuckpanelClient
         merged["$session_id"] = nextSession;
         foreach (var property in (Dictionary<string, object?>)caller.Data!) merged[property.Key] = property.Value;
         DropReserved(merged);
+        Mark(merged, nextSession);
         if (Validation.Track(eventName, merged, Warn) is not JsonValue snapshot)
         {
             dirty = true;
             state.Dropped++;
             return;
         }
-        Mark((Dictionary<string, object?>)snapshot.Data!, nextSession);
         session = nextSession;
         lastEvent = now;
         int? days = lifetime?.EventDays(now);
@@ -283,6 +282,7 @@ public sealed partial class DuckpanelClient
         long time = now.ToUnixTimeMilliseconds();
         AddCrumb(time, eventName, caller);
         Enqueue(Wire.Event(eventName, time, state.DistinctId, snapshot, days));
+        markedSession = nextSession;
     }
 
     private void AddCrumb(long time, string name, JsonValue? data)

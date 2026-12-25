@@ -8,10 +8,17 @@ public sealed partial class DeliveryTests
     [InlineData("error")]
     [InlineData("refused")]
     [InlineData("filtered")]
+    [InlineData("opted out")]
     public async Task MarksFirstQueuedEvent(string first)
     {
         if (first == "filtered") options.BeforeSend = _ => null;
         await using var client = Open();
+        if (first == "opted out")
+        {
+            client.OptOut();
+            client.Track("ignored");
+            client.OptIn();
+        }
         if (first == "refused") client.Track("");
         if (first == "filtered") client.CaptureError(new Exception());
         if (first == "app") client.RecordAppStart(100, "cold");
@@ -22,6 +29,39 @@ public sealed partial class DeliveryTests
         Assert.Collection(Events(),
             e => Assert.True(Props(e).GetProperty("$session_start").GetBoolean()),
             e => Assert.False(Props(e).TryGetProperty("$session_start", out _)));
+    }
+
+    [Fact]
+    public async Task SessionMarkCountsTowardPropertyLimit()
+    {
+        // Override automatic keys so the merged map has exactly 255 properties before the mark.
+        string[] keys = ["$platform", "$os", "$os_version", "$locale", "$app_version", "$session_id"];
+        var properties = keys.Concat(Enumerable.Range(0, 255 - keys.Length).Select(i => $"key{i}"))
+            .ToDictionary(key => key, _ => "value");
+        await using var client = Open();
+        client.Track("full", properties);
+        client.Track("next");
+        await client.FlushAsync();
+        Assert.Contains("duckpanel: more than 255 properties", warnings);
+        var next = Assert.Single(Events());
+        Assert.Equal("next", next.GetProperty("event").GetString());
+        Assert.True(Props(next).GetProperty("$session_start").GetBoolean());
+    }
+
+    [Fact]
+    public async Task OversizedErrorLeavesSessionMarkForNextEvent()
+    {
+        options.BeforeSend = report =>
+        {
+            report["extra"] = new string('x', 65536);
+            return report;
+        };
+        await using var client = Open();
+        client.CaptureError(new Exception());
+        client.Track("next");
+        await client.FlushAsync();
+        Assert.Contains("duckpanel: cannot capture error", warnings);
+        Assert.True(Props(Assert.Single(Events())).GetProperty("$session_start").GetBoolean());
     }
 
     [Fact]

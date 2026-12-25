@@ -190,6 +190,7 @@ public sealed partial class DuckpanelClient
         {
             if (now - lastEvent > TimeSpan.FromMinutes(30)) nextSession = Guid.NewGuid().ToString();
             merged["$session_id"] = nextSession;
+            Mark(merged, nextSession);
         }
         if (properties != null)
         {
@@ -208,10 +209,10 @@ public sealed partial class DuckpanelClient
         if (Validation.Track(name, merged, Warn, performance: true) is not JsonValue snapshot) return;
         if (!summary)
         {
-            Mark((Dictionary<string, object?>)snapshot.Data!, nextSession);
             session = nextSession;
             lastEvent = now;
         }
         Enqueue(Wire.Event(name, now.ToUnixTimeMilliseconds(), state.DistinctId, snapshot, lifetime?.EventDays(now)));
+        if (!summary) markedSession = nextSession;
     }
 }
