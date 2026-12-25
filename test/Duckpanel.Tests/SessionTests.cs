@@ -32,20 +32,49 @@ public sealed partial class DeliveryTests
     }
 
     [Fact]
-    public async Task SessionMarkCountsTowardPropertyLimit()
+    public async Task OrdinaryEventsKeepScreenAtQueueTime()
     {
-        // Override automatic keys so the merged map has exactly 255 properties before the mark.
+        await using var client = Open();
+        client.Track("first");
+        client.Screen("Shop");
+        client.Track("browse");
+        client.Screen("Cart");
+        client.Track("checkout");
+        client.Identify("user");
+        client.SetUserProperties(new { level = 1 });
+        client.SetOnce(new { start = 1 });
+        client.Increment("orders");
+        client.Track("override", new Dictionary<string, string> { ["$screen_name"] = "Custom" });
+        await client.FlushAsync();
+
+        var events = Events();
+        Assert.False(Props(events[0]).TryGetProperty("$screen_name", out _));
+        Assert.Equal(["Shop", "Cart", "Cart", "Cart", "Cart", "Cart", "Custom"],
+            events.Skip(1).Select(e => Props(e).GetProperty("$screen_name").GetString()));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SessionMarkOrScreenCountsTowardPropertyLimit(bool screen)
+    {
+        // Override automatic keys so the merged map has exactly 255 properties before the mark or screen.
         string[] keys = ["$platform", "$os", "$os_version", "$locale", "$app_version", "$session_id"];
         var properties = keys.Concat(Enumerable.Range(0, 255 - keys.Length).Select(i => $"key{i}"))
             .ToDictionary(key => key, _ => "value");
         await using var client = Open();
+        if (screen)
+        {
+            client.Track("first");
+            client.Screen("Shop");
+        }
         client.Track("full", properties);
         client.Track("next");
         await client.FlushAsync();
         Assert.Contains("duckpanel: more than 255 properties", warnings);
-        var next = Assert.Single(Events());
+        var next = Assert.Single(Events().Skip(screen ? 1 : 0));
         Assert.Equal("next", next.GetProperty("event").GetString());
-        Assert.True(Props(next).GetProperty("$session_start").GetBoolean());
+        if (!screen) Assert.True(Props(next).GetProperty("$session_start").GetBoolean());
     }
 
     [Fact]

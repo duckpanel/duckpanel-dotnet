@@ -264,6 +264,7 @@ public sealed partial class DuckpanelClient
         foreach (var pair in state.Super) merged[pair.Key] = pair.Value;
         foreach (var pair in automatic) merged[pair.Key] = pair.Value;
         AddReleaseFields(merged);
+        if (screenName != null) merged["$screen_name"] = screenName;
         merged["$session_id"] = nextSession;
         foreach (var property in (Dictionary<string, object?>)caller.Data!) merged[property.Key] = property.Value;
         DropReserved(merged);
