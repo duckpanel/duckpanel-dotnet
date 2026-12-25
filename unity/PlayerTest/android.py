@@ -131,7 +131,8 @@ def verify_symbols(started, previous, directory, rebuild):
     archive, = archives
     stamp = archive.stat().st_mtime_ns
     print("INFO sizes APK", apk.stat().st_size, "symbols.zip", archive.stat().st_size, "bytes")
-    assert stamp >= started and stamp > previous, "stale symbols.zip"
+    # Unity reuses symbols.zip on an unchanged rebuild; there the ids below must match the new APK instead.
+    assert rebuild or (stamp >= started and stamp > previous), "stale symbols.zip"
     assert all(found.get(name) == actual for name, actual in apk_ids.items()), (found, apk_ids)
     # Exact payload equality also proves that the uploaded ELF has the zip's build id.
     assert sorted(uploads) == sorted(expected), (uploads, expected)
