@@ -159,12 +159,13 @@ public sealed partial class DeliveryTests
         c.TimeEnd("load");
         c.RecordAppStart(100, "cold");
         c.RecordFrame(1);
+        c.RecordCall("/", "GET", 10, 200);
         c.CaptureError(new Exception("manual"));
         c.SaveAndFlush();
         await c.FlushAsync();
 
         var events = Events();
-        foreach (var name in new[] { "play", "$identify", "$timing", "$app_start", "$frame_stats", "$error" })
+        foreach (var name in new[] { "play", "$identify", "$timing", "$app_start", "$frame_stats", "$network_stats", "$error" })
         {
             var props = Props(events.Single(e => e.GetProperty("event").GetString() == name));
             if (release == null) Assert.False(props.TryGetProperty("$release", out _));
@@ -173,6 +174,20 @@ public sealed partial class DeliveryTests
                 Assert.False(props.TryGetProperty("$environment", out _));
             else Assert.Equal(environment, props.GetProperty("$environment").GetString());
         }
+    }
+
+    [Fact]
+    public async Task ReleaseStopsBeforePartialUtf8Character()
+    {
+        var prefix = new string('a', 1023);
+        options.Release = prefix + "éx";
+        await using var c = OpenRecorder();
+        c.Track("play");
+        await c.FlushAsync();
+
+        var sent = Props(Assert.Single(Events())).GetProperty("$release").GetString()!;
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(sent) <= 1024);
+        Assert.Equal(prefix, sent);
     }
 
     [Fact]
