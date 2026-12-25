@@ -1,3 +1,6 @@
+using System.IO;
+using Duckpanel.Unity.Editor;
+using UnityEditor;
 using NUnit.Framework;
 using UnityEngine;
 
@@ -5,6 +8,47 @@ namespace Duckpanel.Unity.Tests
 {
     public class PlatformTests
     {
+        [TestCase(BuildTarget.Android, "1.2 (34)")]
+        [TestCase(BuildTarget.iOS, "1.2 (35)")]
+        [TestCase(BuildTarget.tvOS, "1.2 (36)")]
+        [TestCase(BuildTarget.StandaloneOSX, "1.2 (37)")]
+        [TestCase(BuildTarget.StandaloneWindows64, null)]
+        public void StampUsesTargetBuildNumber(BuildTarget target, string expected)
+        {
+            Assert.AreEqual(expected, ReleaseStamp.Text(target, "1.2", () => 34, () => "35", () => "36", () => "37"));
+        }
+
+        [Test]
+        public void EmptyBuildNumberOmitsStamp()
+        {
+            Assert.IsNull(ReleaseStamp.Text(BuildTarget.iOS, "1.2", null, () => "", null, null));
+        }
+
+        [Test]
+        public void StampExistsOnlyDuringBuild()
+        {
+            try
+            {
+                ReleaseStamp.Write("1.2 (34)");
+                Assert.AreEqual("1.2 (34)", Resources.Load<TextAsset>("DuckpanelRelease").text);
+            }
+            finally { ReleaseStamp.Cleanup(); }
+            Assert.IsFalse(File.Exists(ReleaseStamp.Asset));
+            Assert.IsFalse(File.Exists(ReleaseStamp.Asset + ".meta"));
+            Assert.IsFalse(Directory.Exists(ReleaseStamp.Root));
+            Assert.IsFalse(File.Exists(ReleaseStamp.Root + ".meta"));
+        }
+
+        [TestCase("1.2 (34)", null, "1.2 (34)")]
+        [TestCase("1.2 (34)", "custom", "custom")]
+        [TestCase(null, null, null)]
+        [TestCase("", null, null)]
+        public void ReleaseDefaultsToStamp(string stamp, string option, string expected)
+        {
+            var info = new PlatformInfo { Stamp = stamp, Version = "1.2" };
+            Assert.AreEqual(expected, info.Configure(new DuckpanelOptions { Release = option }).Release);
+        }
+
         [TestCase(RuntimePlatform.IPhonePlayer, "iPhone OS 17.4.1", "ios", "17.4.1", false, "production")]
         [TestCase(RuntimePlatform.Android, "Android OS 14 / API-34 (UP1A)", "android", "14", true, "development")]
         [TestCase(RuntimePlatform.OSXEditor, "Mac OS X 14.5 (23F79)", "macos", "14.5", false, "development")]

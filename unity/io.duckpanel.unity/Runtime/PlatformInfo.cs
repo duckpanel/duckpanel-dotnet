@@ -10,7 +10,7 @@ namespace Duckpanel.Unity
     {
         internal RuntimePlatform Platform;
         internal bool Mobile => Platform is RuntimePlatform.IPhonePlayer or RuntimePlatform.Android;
-        internal string OperatingSystem, Version, Model;
+        internal string OperatingSystem, Version, Model, Stamp;
         internal int Width, Height;
         internal bool Development;
 
@@ -20,6 +20,7 @@ namespace Duckpanel.Unity
             Platform = Application.platform,
             OperatingSystem = SystemInfo.operatingSystem,
             Version = Application.version,
+            Stamp = Application.isEditor ? null : Resources.Load<TextAsset>("DuckpanelRelease")?.text,
             Model = SystemInfo.deviceModel,
             Width = Screen.width,
             Height = Screen.height,
@@ -31,6 +32,7 @@ namespace Duckpanel.Unity
             bool editor = Platform is RuntimePlatform.OSXEditor or RuntimePlatform.WindowsEditor
                 or RuntimePlatform.LinuxEditor;
             var copy = options.WithDefaults(Version ?? "", editor || Development ? "development" : "production");
+            if (!string.IsNullOrEmpty(Stamp)) copy.Release ??= Stamp;
             copy.Platform = Platform switch
             {
                 RuntimePlatform.IPhonePlayer => "ios",

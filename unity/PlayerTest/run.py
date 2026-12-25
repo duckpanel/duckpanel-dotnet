@@ -159,6 +159,9 @@ def check(case):
         assert status == 0, detail
         assert any(e["event"] == "deliver_check" and e["props"].get("n") == 1 for e in batch), detail + " missing deliver_check with n=1"
         print("PASS deliver_check n=1")
+        releases = [e["props"].get("$release") for e in batch if e["event"] == "deliver_check"]
+        assert releases and all(r == "1.2 (34)" for r in releases), f"deliver_check releases: {releases}"
+        print("PASS deliver_check $release=1.2 (34)")
         anon = [e["props"].get("a") for e in batch if e["event"] == "deliver_anon"]
         assert 2 in anon, f"deliver_anon a values: {anon}"
         print("PASS deliver_anon a=2")

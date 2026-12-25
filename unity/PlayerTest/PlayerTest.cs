@@ -46,6 +46,8 @@ public sealed class PlayerTest : MonoBehaviour
         }
 #else
         const BuildTarget target = BuildTarget.StandaloneOSX;
+        PlayerSettings.bundleVersion = "1.2";
+        PlayerSettings.macOS.buildNumber = "34";
         PlayerSettings.SetApplicationIdentifier(UnityEditor.Build.NamedBuildTarget.Standalone,
             "unity.DuckpanelTests." + PlayerSettings.productName);
         bool il2cpp = Environment.GetEnvironmentVariable("TEST_BACKEND") == "il2cpp";
