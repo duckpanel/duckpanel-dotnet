@@ -125,10 +125,17 @@ namespace Duckpanel.Unity.Editor
                         Log("exported Gradle project; use the Duckpanel CLI to upload Android symbols");
                         return;
                     }
+                    var backend = PlayerSettings.GetScriptingBackend(UnityEditor.Build.NamedBuildTarget.Android);
+                    string runtime = backend == ScriptingImplementation.IL2CPP ? "IL2CPP" : "Mono";
+                    string preferred = $"{PlayerSettings.productName}-{PlayerSettings.bundleVersion}" +
+                        $"-v{PlayerSettings.Android.bundleVersionCode}-{runtime}.symbols.zip";
+                    var packageId = new Lazy<string>(() => Il2CppId(app, true));
                     var zip = new DirectoryInfo(Path.GetDirectoryName(Path.GetFullPath(app)))
                         .EnumerateFiles("*.symbols.zip")
-                        .Where(f => f.LastWriteTimeUtc >= androidStart.Value)
-                        .OrderByDescending(f => f.LastWriteTimeUtc).FirstOrDefault();
+                        .OrderByDescending(f => f.Name == preferred)
+                        .ThenByDescending(f => f.LastWriteTimeUtc)
+                        .FirstOrDefault(f => f.LastWriteTimeUtc >= androidStart.Value ||
+                            packageId.Value != null && packageId.Value == Il2CppId(f.FullName, false));
                     if (zip == null)
                     {
                         Log("no symbols.zip; set Build Profiles/Build Settings → Android → Debug Symbols " +
@@ -207,9 +214,27 @@ namespace Duckpanel.Unity.Editor
             }
         }
 
+        private static string Il2CppId(string path, bool package)
+        {
+            try
+            {
+                using var archive = ZipFile.OpenRead(path);
+                const string library = "arm64-v8a/libil2cpp.so";
+                string prefix = path.EndsWith(".aab", StringComparison.OrdinalIgnoreCase) ? "base/lib/" : "lib/";
+                var entry = package ? archive.GetEntry(prefix + library) :
+                    archive.GetEntry(library + ".dbg") ?? archive.GetEntry(library + ".sym") ?? archive.GetEntry(library);
+                return entry == null || entry.Length > 2L * 1024 * 1024 * 1024
+                    ? null : Inspect(entry, requireSymbols: false).id;
+            }
+            catch (Exception e) when (e is IOException || e is InvalidDataException || e is UnauthorizedAccessException)
+            {
+                return null;
+            }
+        }
+
         // Zip entries cannot seek. Spool one at a time while hashing so section headers
         // at the end can reference earlier notes and names. Reopen only winners for PUT.
-        private static (string id, bool full, string hash) Inspect(ZipArchiveEntry entry)
+        private static (string id, bool full, string hash) Inspect(ZipArchiveEntry entry, bool requireSymbols = true)
         {
             using var temp = new FileStream(Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()),
                 FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 8192, FileOptions.DeleteOnClose);
@@ -271,7 +296,7 @@ namespace Duckpanel.Unity.Editor
                     temp.Position = descriptor + ((length + 3) & ~3L);
                 }
             }
-            return id != null && (full || symbols) ? (id, full, Hex(sha.Hash)) : default;
+            return id != null && (!requireSymbols || full || symbols) ? (id, full, Hex(sha.Hash)) : default;
         }
 
         private static string Hex(byte[] bytes) => BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant();

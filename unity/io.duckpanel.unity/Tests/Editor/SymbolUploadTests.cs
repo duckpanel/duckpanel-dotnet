@@ -260,6 +260,46 @@ namespace Duckpanel.Unity.Tests
             Assert.IsEmpty(warnings);
         }
 
+        [TestCase("apk", true, 1, true)]
+        [TestCase("apk", true, 2, false)]
+        [TestCase("apk", false, 2, true)]
+        [TestCase("aab", true, 1, true)]
+        [TestCase("apk", true, 0, false)]
+        [TestCase("apk", false, 0, true)]
+        public void AndroidSymbolReuse(string extension, bool old, int packageId, bool upload)
+        {
+            string output = Path.Combine(build, "Game." + extension);
+            using (var package = ZipFile.Open(output, ZipArchiveMode.Create))
+            {
+                if (packageId != 0)
+                {
+                    string prefix = extension == "aab" ? "base/" : "";
+                    using var library = package.CreateEntry(prefix + "lib/arm64-v8a/libil2cpp.so").Open();
+                    byte[] bytes = Elf(".text", (byte)packageId);
+                    library.Write(bytes, 0, bytes.Length);
+                }
+            }
+            using (var archive = ZipFile.Open(Archive, ZipArchiveMode.Create))
+            {
+                using var entry = archive.CreateEntry("arm64-v8a/libil2cpp.so.sym").Open();
+                byte[] bytes = Elf(".symtab", 1);
+                entry.Write(bytes, 0, bytes.Length);
+            }
+            if (old) File.SetLastWriteTimeUtc(Archive, DateTime.UtcNow.AddDays(-1));
+
+            Android(output: output);
+            if (upload)
+            {
+                Assert.AreEqual(1, puts, string.Join(",", logs));
+                Assert.IsEmpty(warnings);
+            }
+            else
+            {
+                Assert.Zero(calls);
+                StringAssert.Contains("no symbols.zip", warnings.Single());
+            }
+        }
+
         [Test]
         public void AndroidMissingOrStale()
         {
