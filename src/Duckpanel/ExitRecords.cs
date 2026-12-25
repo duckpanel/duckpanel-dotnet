@@ -62,7 +62,7 @@ public sealed partial class DuckpanelClient
     private readonly Func<int, long, ExitRecord?>? exitRecord;
     private bool markFatal;
 
-    private (int Pid, long Start)? StartRun(int pid)
+    private (int Pid, long Start, JsonObject Identity)? StartRun(int pid)
     {
         string? saved = ReadNative("run.json");
         try
@@ -71,6 +71,8 @@ public sealed partial class DuckpanelClient
             File.WriteAllText(path + ".tmp", Json.Write(new JsonObject
             {
                 ["pid"] = pid,
+                ["release"] = string.IsNullOrEmpty(release) ? null : Cut(release!),
+                ["session"] = session,
                 ["start"] = utcNow().ToUnixTimeMilliseconds()
             }));
             if (File.Exists(path)) File.Replace(path + ".tmp", path, null);
@@ -85,7 +87,13 @@ public sealed partial class DuckpanelClient
         {
             if (saved != null && Json.Read(saved) is JsonObject run &&
                 run.GetValueOrDefault("pid") is long id && id > 0 && id <= int.MaxValue &&
-                run.GetValueOrDefault("start") is long start && start >= 0) return ((int)id, start);
+                run.GetValueOrDefault("start") is long start && start >= 0)
+            {
+                var identity = new JsonObject();
+                if (run.GetValueOrDefault("release") is string version) identity["$release"] = version;
+                if (run.GetValueOrDefault("session") is string sid) identity["$session_id"] = sid;
+                return ((int)id, start, identity);
+            }
         }
         catch (Exception) { }
         return null;
@@ -108,7 +116,7 @@ public sealed partial class DuckpanelClient
         catch (Exception) { return null; }
     }
 
-    private bool ReportExit(ExitRecord? exit)
+    private bool ReportExit(ExitRecord? exit, JsonObject? identity)
     {
         if (exit == null) return false;
         string reason;
@@ -125,7 +133,7 @@ public sealed partial class DuckpanelClient
         }
         Report(exit.Reason == 3 ? "OutOfMemory" : reason, exit.Description ?? reason,
             exit.Reason == 6 ? exit.MainFrames() : new JsonArray(), false, null, true,
-            mechanism: mechanism, eventTime: exit.Time, probable: exit.Reason == 3 && exit.Probable);
+            mechanism: mechanism, eventTime: exit.Time, previous: identity, probable: exit.Reason == 3 && exit.Probable);
         return true;
     }
 }
