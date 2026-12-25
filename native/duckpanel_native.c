@@ -382,6 +382,7 @@ int dp_sample_main(char *out, int cap) {
 }
 #elif defined(__ANDROID__)
 #define _GNU_SOURCE
+#include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -478,38 +479,45 @@ static char *context(char *p) {
     return end;
 }
 
+#if !defined(__x86_64__) && !defined(__i386__)
+#define MAX_FRAMES 100
+// Walks the frame records from fp into out, at most MAX_FRAMES. Clang saves {previous fp, lr}
+// at x29 on arm64 and r11 in ARM mode. The pipe turns a bad pointer into EFAULT instead of a
+// fault. Async-signal-safe.
+static unsigned walk(uintptr_t *out, const int *pipe, uintptr_t pc, uintptr_t lr, uintptr_t fp, uintptr_t sp) {
+    unsigned count = 0;
+    out[count++] = pc;
+    while (count + 2 <= MAX_FRAMES && fp >= sp && fp - sp < (1u << 20) && fp % sizeof(uintptr_t) == 0) {
+        uintptr_t pair[2];
+        if (write(pipe[1], (void *)fp, sizeof(pair)) != sizeof(pair) ||
+            read(pipe[0], pair, sizeof(pair)) != sizeof(pair)) break;
+        pair[1] = strip(pair[1]);
+        if (lr && lr != pair[1]) out[count++] = lr;
+        lr = 0;
+        if (!pair[1]) break;
+        out[count++] = pair[1];
+        if (pair[0] <= fp) break;
+        fp = pair[0];
+    }
+    if (lr) out[count++] = lr;
+    return count;
+}
+#endif
+
 static char *frames(char *p, mcontext_t *m) {
 #if defined(__x86_64__)
     return address(p, "frame 0x", strip(m->gregs[REG_RIP]));
 #elif defined(__i386__)
     return address(p, "frame 0x", strip(m->gregs[REG_EIP]));
 #else
+    uintptr_t found[MAX_FRAMES];
 #ifdef __aarch64__
-    uintptr_t fp = m->regs[29], sp = m->sp, lr = strip(m->regs[30]), pc = strip(m->pc);
+    unsigned count = walk(found, channel, strip(m->pc), strip(m->regs[30]), m->regs[29], m->sp);
 #else
-    uintptr_t fp = m->arm_fp, sp = m->arm_sp, lr = m->arm_lr, pc = m->arm_pc;
+    unsigned count = walk(found, channel, m->arm_pc, m->arm_lr, m->arm_fp, m->arm_sp);
 #endif
-    p = address(p, "frame 0x", pc);
-    unsigned count = 1;
-    while (count < 100 && fp >= sp && fp - sp < (1u << 20) && fp % sizeof(uintptr_t) == 0) {
-        uintptr_t pair[2];
-        // Clang saves {previous fp, lr} at x29 on arm64 and r11 in ARM mode. The pipe turns a
-        // bad pointer into EFAULT instead of a second fault.
-        if (write(channel[1], (void *)fp, sizeof(pair)) != sizeof(pair) ||
-            read(channel[0], pair, sizeof(pair)) != sizeof(pair)) break;
-        pair[1] = strip(pair[1]);
-        if (lr && lr != pair[1]) {
-            p = address(p, "frame 0x", lr);
-            count++;
-        }
-        lr = 0;
-        if (!pair[1]) break;
-        p = address(p, "frame 0x", pair[1]);
-        count++;
-        if (pair[0] <= fp) break;
-        fp = pair[0];
-    }
-    return lr ? address(p, "frame 0x", lr) : p;
+    for (unsigned i = 0; i < count; ++i) p = address(p, "frame 0x", found[i]);
+    return p;
 #endif
 }
 
@@ -578,7 +586,14 @@ void dp_set_context(const unsigned char *json, int len) {
     atomic_store(&sequence, next);
 }
 
+#ifdef __aarch64__
+static void urge_install(void), urge_release(void);
+#endif
+
 static void release(void) {
+#ifdef __aarch64__
+    urge_release();
+#endif
     for (unsigned i = 0; i < COUNT; ++i) {
         int sig = signals[i];
         struct sigaction current;
@@ -637,12 +652,194 @@ int dp_install(const char *path) {
         covered[sig] = 0;
         held[sig] = 1;
     }
+#ifdef __aarch64__
+    urge_install();
+#endif
     return 1;
 fail:
     release();
     return 0;
 }
 
+#ifdef __aarch64__
+// The main-thread sampler. A watchdog thread sends SIGURG to the main thread with tgkill; the
+// handler there walks the interrupted stack into urge_frames. SIGURG's default action is to
+// ignore it, so a stray one is harmless.
+//
+// urge_state is (request << 2) | phase. Phases: idle, requested (a handler may claim it), busy
+// (a handler claimed it and is writing urge_frames), done (urge_frames holds the request).
+// Only the handler that moves requested to busy writes urge_frames, and only a sampler that
+// sees done for its own request reads them, so a late handler never writes under a reader.
+enum { IDLE, REQUESTED, BUSY, DONE };
+static atomic_uint urge_state;
+static atomic_int urge_held, main_tid;
+static struct sigaction urge_previous;
+// Opened once and never closed: a handler that runs after an uninstall, or a later handler
+// that chains to ours, must not write stack memory into a reused descriptor.
+static int urge_pipe[2] = {-1, -1};
+static uintptr_t urge_frames[MAX_FRAMES];
+static unsigned urge_count;
+
+static void urge(int sig, siginfo_t *info, void *uc) {
+    int saved = errno;
+    unsigned state = atomic_load(&urge_state);
+    if ((state & 3) == REQUESTED && info && info->si_code == SI_TKILL && info->si_pid == getpid() &&
+        syscall(SYS_gettid) == atomic_load(&main_tid) &&
+        atomic_compare_exchange_strong(&urge_state, &state, (state & ~3u) | BUSY)) {
+        mcontext_t *m = &((ucontext_t *)uc)->uc_mcontext;
+        urge_count = walk(urge_frames, urge_pipe, strip(m->pc), strip(m->regs[30]), m->regs[29], m->sp);
+        atomic_store(&urge_state, (state & ~3u) | DONE);
+    } else if (urge_previous.sa_handler != SIG_DFL && urge_previous.sa_handler != SIG_IGN) {
+        if (urge_previous.sa_flags & SA_SIGINFO) urge_previous.sa_sigaction(sig, info, uc);
+        else urge_previous.sa_handler(sig);
+    }
+    errno = saved;
+}
+
+static int urge_ours(void) {
+    struct sigaction current;
+    return !sigaction(SIGURG, NULL, &current) && (current.sa_flags & SA_SIGINFO) && current.sa_sigaction == urge;
+}
+
+// Takes SIGURG only from its default or ignore action; another owner keeps it.
+static void urge_install(void) {
+    struct sigaction current, action = {.sa_sigaction = urge, .sa_flags = SA_SIGINFO | SA_RESTART | SA_ONSTACK};
+    if (atomic_load(&urge_held) || sigaction(SIGURG, NULL, &current) ||
+        (current.sa_handler != SIG_DFL && current.sa_handler != SIG_IGN)) return;
+    if (urge_pipe[0] < 0 && pipe2(urge_pipe, O_NONBLOCK | O_CLOEXEC)) return;
+    urge_previous = current;
+    if (!sigaction(SIGURG, &action, NULL)) atomic_store(&urge_held, 1);
+}
+
+// Restores the earlier action only while ours is in place: a later owner keeps SIGURG.
+static void urge_release(void) {
+    if (!atomic_exchange(&urge_held, 0)) return;
+    if (urge_ours()) sigaction(SIGURG, &urge_previous, NULL);
+}
+
+static int traced(void) {
+    char status[4096];
+    int input = open("/proc/self/status", O_RDONLY | O_CLOEXEC);
+    if (input < 0) return 1;
+    ssize_t n = read(input, status, sizeof(status) - 1);
+    close(input);
+    if (n <= 0) return 1;
+    status[n] = 0;
+    char *tracer = strstr(status, "\nTracerPid:");
+    if (!tracer) return 1;
+    tracer += 11;
+    while (*tracer == ' ' || *tracer == '\t') tracer++;
+    return *tracer != '0';
+}
+
+// A maps line AndroidRecord.cs keeps: six fields, a path that starts with "/" but not
+// "/memfd:", and a nonzero inode.
+static int wanted(const char *line, size_t length) {
+    const char *p = line, *end = line + length;
+    for (int field = 0; field < 4; ++field) {
+        while (p < end && *p != ' ') p++;
+        while (p < end && *p == ' ') p++;
+    }
+    int inode = 0;
+    for (; p < end && *p >= '0' && *p <= '9'; p++) inode |= *p != '0';
+    if (p == end || *p != ' ') return 0;
+    while (p < end && *p == ' ') p++;
+    return inode && p < end && *p == '/' && (end - p < 7 || memcmp(p, "/memfd:", 7));
+}
+
+// Appends the wanted lines of /proc/self/maps to out[0, cap). Returns the new length, or -1
+// if they do not fit.
+static int append_maps(char *out, int length, int cap) {
+    int input = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+    if (input < 0) return -1;
+    char chunk[4096], line[4352];
+    size_t used = 0;
+    int skipping = 0;
+    ssize_t n;
+    while ((n = read(input, chunk, sizeof(chunk))) > 0) {
+        for (ssize_t i = 0; i < n; ++i) {
+            if (chunk[i] != '\n') {
+                // A line longer than any path can be is not one the parser wants.
+                if (used < sizeof(line)) line[used++] = chunk[i];
+                else skipping = 1;
+                continue;
+            }
+            if (!skipping && wanted(line, used)) {
+                if ((int)used + 1 > cap - length) {
+                    close(input);
+                    return -1;
+                }
+                memcpy(out + length, line, used);
+                length += used;
+                out[length++] = '\n';
+            }
+            used = 0;
+            skipping = 0;
+        }
+    }
+    close(input);
+    return n < 0 ? -1 : length;
+}
+
+void dp_set_main(void) {
+    atomic_store(&main_tid, (int)syscall(SYS_gettid));
+}
+
+// Samples the main thread from another thread: the crash record without signal, code and
+// fault, with the maps the parser keeps. Returns its length, or 0 with no sample.
+int dp_sample_main(char *out, int cap) {
+    int tid = atomic_load(&main_tid);
+    if (!out || cap <= 0 || !atomic_load(&urge_held) || !tid || tid == syscall(SYS_gettid) || !urge_ours())
+        return 0;
+    if (traced()) return 0;
+    unsigned state = atomic_load(&urge_state);
+    // Another request is in flight, or a late handler still writes the frames.
+    if ((state & 3) == REQUESTED || (state & 3) == BUSY) return 0;
+    unsigned request = (state & ~3u) + 4;
+    if (!atomic_compare_exchange_strong(&urge_state, &state, request | REQUESTED)) return 0;
+    struct timespec start, now, tick = {0, 500000};
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    if (syscall(SYS_tgkill, getpid(), tid, SIGURG)) {
+        state = request | REQUESTED;
+        atomic_compare_exchange_strong(&urge_state, &state, request | IDLE);
+        return 0;
+    }
+    while ((state = atomic_load(&urge_state)) != (request | DONE)) {
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if ((now.tv_sec - start.tv_sec) * 1000000000LL + (now.tv_nsec - start.tv_nsec) > 200000000LL) {
+            // Unclaimed: withdraw it. Claimed but not done: the handler finishes later.
+            state = request | REQUESTED;
+            atomic_compare_exchange_strong(&urge_state, &state, request | IDLE);
+            return 0;
+        }
+        nanosleep(&tick, NULL);
+    }
+    uintptr_t found[MAX_FRAMES];
+    unsigned count = urge_count < MAX_FRAMES ? urge_count : MAX_FRAMES;
+    memcpy(found, urge_frames, count * sizeof(*found));
+    state = request | DONE;
+    atomic_compare_exchange_strong(&urge_state, &state, request | IDLE);
+
+    // Header, a context of at most 12 KiB, and at most MAX_FRAMES lines of 25 bytes.
+    char text[16 * 1024];
+    struct timespec real = {0};
+    clock_gettime(CLOCK_REALTIME, &real);
+    char *p = literal(text, "duckpanel-native 1\n");
+    p = field(p, "pid ", getpid());
+    p = field(p, "tid ", tid);
+    p = field(p, "time ", (int64_t)real.tv_sec * 1000 + real.tv_nsec / 1000000);
+    p = context(p);
+    for (unsigned i = 0; i < count; ++i) p = address(p, "frame 0x", found[i]);
+    p = literal(literal(p, "frames-end\n"), "maps\n");
+    int length = p - text;
+    if (length + 9 > cap) return 0;
+    memcpy(out, text, length);
+    length = append_maps(out, length, cap - 9);
+    if (length < 0) return 0;
+    memcpy(out + length, "maps-end\n", 9);
+    return length + 9;
+}
+#else
 void dp_set_main(void) {}
 
 int dp_sample_main(char *out, int cap) {
@@ -650,6 +847,7 @@ int dp_sample_main(char *out, int cap) {
     (void)cap;
     return 0;
 }
+#endif
 
 long long dp_inode(const char *path) {
     struct stat info;

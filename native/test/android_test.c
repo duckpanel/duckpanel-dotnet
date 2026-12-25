@@ -1,6 +1,8 @@
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <linux/futex.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -10,6 +12,7 @@
 #include <string.h>
 #include <sys/auxv.h>
 #include <sys/mman.h>
+#include <sys/ptrace.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -31,16 +34,22 @@ __attribute__((noinline)) void crash_a(void) { crash_b(); }
 
 enum scenario {
     WALK, WORKER, ABORT_CASE, TRAP, PREVIOUS, CHAIN, REPLACE, LEAVE, RESTORE, FAULT, BAD_FP, BOTH,
-    STACK_KEPT, STACK_ADDED, FORMAT, CONTEXT_MAX, CONTEXT_BIG, INSTALL_FAILS, INODE, NO_SAMPLER, PAC,
-    REINSTALL, REINSTALL_ABORT, REINSTALL_RESTORED, COUNT
+    STACK_KEPT, STACK_ADDED, FORMAT, CONTEXT_MAX, CONTEXT_BIG, INSTALL_FAILS, INODE, PAC,
+    REINSTALL, REINSTALL_ABORT, REINSTALL_RESTORED, SAMPLE_SPIN, SAMPLE_BLOCKED, SAMPLE_FOREIGN_BEFORE,
+    SAMPLE_FOREIGN_AFTER, SAMPLE_RESTORE, SAMPLE_UNSOLICITED, SAMPLE_STRESS, SAMPLE_NO_MAIN, SAMPLE_TRACED,
+    SAMPLE_SMALL, COUNT
 };
 static const char *names[] = {
     "main-thread fault", "worker fault", "abort", "trap", "previous handler runs", "later handler chains",
     "later handler does not chain", "uninstall leaves a later handler", "uninstall restores the previous handler",
     "fault after the first write", "bad frame pointer", "two threads crash", "existing alt stack kept",
     "alt stack added only when missing", "record format", "context of 12 KiB", "context over 12 KiB",
-    "failed install leaves nothing", "inode", "no sampler", "pac", "reinstall under a later handler",
-    "reinstall under a later handler, abort", "reinstall after a later handler restored ours"};
+    "failed install leaves nothing", "inode", "pac", "reinstall under a later handler",
+    "reinstall under a later handler, abort", "reinstall after a later handler restored ours",
+    "sample a spinning thread", "sample a blocked thread", "sample under an earlier SIGURG handler",
+    "sample after a later SIGURG handler", "uninstall restores the SIGURG action", "unsolicited SIGURG",
+    "200 samples at 5 ms", "sample without a main thread or from it", "sample while traced",
+    "sample larger than the buffer"};
 _Static_assert(sizeof(names) / sizeof(*names) == COUNT, "one name per case");
 
 static int marker;
@@ -256,12 +265,312 @@ static long fields(pid_t pid, int sig, int *tid) {
     return values[6];
 }
 
+
+// ---- Main-thread sampler. Each case runs in a child; the "main" thread is a worker so the
+// sampling (watchdog) thread differs from it, as in Unity.
+static atomic_int target, stop_target, foreign_hits, blocked_word, blocked_result = 1, eintr_count;
+static atomic_long slept_ms = -1;
+static char sample[1 << 20];
+
+__attribute__((noinline)) void spin_c(void) {
+    while (!atomic_load(&stop_target)) {}
+}
+__attribute__((noinline)) void spin_b(void) { spin_c(); }
+__attribute__((noinline)) void spin_a(void) { spin_b(); }
+
+static void *spinner(void *unused) {
+    dp_set_main();
+    atomic_store(&target, (int)syscall(SYS_gettid));
+    spin_a();
+    return unused;
+}
+
+static long now_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000L + t.tv_nsec / 1000000;
+}
+
+__attribute__((noinline)) void block_futex(void) {
+    long r = syscall(SYS_futex, &blocked_word, FUTEX_WAIT_PRIVATE, 0, NULL, NULL, 0);
+    atomic_store(&blocked_result, r == 0 ? 0 : errno == EINTR ? -2 : r < 0 && errno == EAGAIN ? 0 : -1);
+}
+
+__attribute__((noinline)) void block_sleep(void) {
+    struct timespec left = {0, 300 * 1000000L};
+    long start = now_ms();
+    while (nanosleep(&left, &left) && errno == EINTR) atomic_fetch_add(&eintr_count, 1);
+    atomic_store(&slept_ms, now_ms() - start);
+}
+
+static void *blocker(void *unused) {
+    dp_set_main();
+    atomic_store(&target, (int)syscall(SYS_gettid));
+    block_sleep();
+    block_futex();
+    return unused;
+}
+
+static void foreign(int sig) {
+    (void)sig;
+    atomic_fetch_add(&foreign_hits, 1);
+}
+
+static pthread_t start(void *(*fn)(void *)) {
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, fn, NULL)) _exit(90);
+    while (!atomic_load(&target)) usleep(1000);
+    return thread;
+}
+
+static void finish(pthread_t thread) {
+    atomic_store(&stop_target, 1);
+    pthread_join(thread, NULL);
+}
+
+static void (*urge_action(void))(int) {
+    struct sigaction current;
+    return sigaction(SIGURG, NULL, &current) ? (void (*)(int))-2 : current.sa_handler;
+}
+
+static long number_at(const char **p, const char *key) {
+    size_t n = strlen(key);
+    if (strncmp(*p, key, n)) return -1;
+    char *end;
+    long value = strtol(*p + n, &end, 10);
+    if (end == *p + n || *end != '\n') return -1;
+    *p = end + 1;
+    return value;
+}
+
+// Kept maps lines as AndroidRecord.cs keeps them: six fields, a path that starts with "/",
+// not "/memfd:", a positive inode.
+static int kept(const char *line, const char *end) {
+    char copy[4352];
+    if (end - line >= (long)sizeof(copy)) return 0;
+    memcpy(copy, line, end - line);
+    copy[end - line] = 0;
+    char range[64], perms[8], offset[32], dev[32];
+    unsigned long inode;
+    int path = 0;
+    if (sscanf(copy, "%63s %7s %31s %31s %lu %n", range, perms, offset, dev, &inode, &path) != 5 || !path) return 0;
+    return inode > 0 && copy[path] == '/' && strncmp(copy + path, "/memfd:", 7) && strchr(range, '-');
+}
+
+// Parses a sample: the crash record without signal, code and fault, maps filtered.
+// Returns the number of frames, or -1. frames[] gets the addresses.
+static int parse_sample(const char *rec, int len, int tid, uintptr_t *frames) {
+    if (len <= 0 || len >= (int)sizeof(sample) || strncmp(rec, "duckpanel-native 1\n", 19)) return -1;
+    const char *p = rec + 19, *stop = rec + len;
+    if (number_at(&p, "pid ") != getpid() || number_at(&p, "tid ") != tid) return -1;
+    long when = number_at(&p, "time ");
+    if (when < 0 || labs(when / 1000 - (long)time(NULL)) > 60) return -1;
+    long context = number_at(&p, "context ");
+    if (context < 0 || context > 12 * 1024 || p + context >= stop) return -1;
+    p += context;
+    if (*p++ != '\n') return -1;
+    int count = 0;
+    for (const char *end; strncmp(p, "frames-end\n", 11); p = end + 1) {
+        end = memchr(p, '\n', stop - p);
+        if (!end || strncmp(p, "frame 0x", 8) || !hex(p + 8, end) || count == 100) return -1;
+        frames[count++] = strtoul(p + 8, NULL, 16);
+    }
+    p += 11;
+    if (strncmp(p, "maps\n", 5)) return -1;
+    for (p += 5; strncmp(p, "maps-end\n", 9); p++) {
+        const char *end = memchr(p, '\n', stop - p);
+        if (!end || !kept(p, end)) return -1;
+        p = end;
+    }
+    return p + 9 == stop && count ? count : -1;
+}
+
+static int in_maps(const char *rec, int len, uintptr_t address) {
+    const char *p = strstr(rec, "\nmaps\n");
+    for (p = p ? p + 6 : NULL; p && p < rec + len && strncmp(p, "maps-end", 8);) {
+        char *end;
+        uintptr_t low = strtoul(p, &end, 16), high = strtoul(end + 1, NULL, 16);
+        if (low <= address && address < high) return 1;
+        p = strchr(p, '\n');
+        if (p) p++;
+    }
+    return 0;
+}
+
+static int names_any(uintptr_t *frames, int count, const char *const *list) {
+    for (int i = 0; i < count; i++)
+        for (const char *const *name = list; *name; name++)
+            if (symbol(frames[i], *name)) return 1;
+    return 0;
+}
+
+static int sample_ok(int length, const char *const *list) {
+    uintptr_t frames[100];
+    int count = parse_sample(sample, length, atomic_load(&target), frames);
+    if (count < 3 || !names_any(frames, count, list)) return 0;
+    for (int i = 0; i < count; i++)
+        if (symbol(frames[i], list[0])) return in_maps(sample, length, frames[i]);
+    return 1;
+}
+
+static void keep(int length) {
+    int file = open("record", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (length > 0) write(file, sample, length);
+    close(file);
+}
+
+static long maps_size(void) {
+    int file = open("/proc/self/maps", O_RDONLY);
+    long total = 0;
+    for (ssize_t n; (n = read(file, data, 65536)) > 0;) total += n;
+    close(file);
+    return total;
+}
+
+#define EXPECT(stage, cond) do { if (!(cond)) { printf("  failed at stage %d\n", stage); fflush(stdout); _exit(stage); } } while (0)
+
+static void sampler(enum scenario which) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    alarm(20);
+    static const char *const spins[] = {"spin_c", "spin_b", "spin_a", NULL};
+    if (which == SAMPLE_FOREIGN_BEFORE) {
+        signal(SIGURG, foreign);
+        EXPECT(1, dp_install("record") && urge_action() == foreign);
+        pthread_t thread = start(spinner);
+        EXPECT(2, dp_sample_main(sample, sizeof(sample)) == 0);
+        dp_uninstall();
+        EXPECT(3, urge_action() == foreign && atomic_load(&foreign_hits) == 0);
+        finish(thread);
+        _exit(0);
+    }
+    if (which == SAMPLE_RESTORE) {
+        EXPECT(1, urge_action() == SIG_DFL && dp_install("record") && urge_action() != SIG_DFL);
+        dp_uninstall();
+        EXPECT(2, urge_action() == SIG_DFL);
+        signal(SIGURG, SIG_IGN);
+        EXPECT(3, dp_install("record") && urge_action() != SIG_IGN);
+        pthread_t thread = start(spinner);
+        int n = dp_sample_main(sample, sizeof(sample));
+        keep(n);
+        EXPECT(4, sample_ok(n, spins));
+        dp_uninstall();
+        EXPECT(5, urge_action() == SIG_IGN && dp_sample_main(sample, sizeof(sample)) == 0);
+        finish(thread);
+        _exit(0);
+    }
+    if (which == SAMPLE_NO_MAIN) {
+        EXPECT(1, dp_install("record") && dp_sample_main(sample, sizeof(sample)) == 0);
+        dp_set_main();
+        EXPECT(2, dp_sample_main(sample, sizeof(sample)) == 0);
+        dp_uninstall();
+        // Not installed: a main thread alone is not enough.
+        pthread_t thread = start(spinner);
+        EXPECT(3, dp_sample_main(sample, sizeof(sample)) == 0);
+        finish(thread);
+        _exit(0);
+    }
+    if (which == SAMPLE_TRACED) {
+        // The test runner becomes the tracer; no signal reaches the child, so it never stops.
+        if (ptrace(PTRACE_TRACEME, 0, NULL, NULL)) _exit(77);
+        EXPECT(1, dp_install("record"));
+        pthread_t thread = start(spinner);
+        EXPECT(2, dp_sample_main(sample, sizeof(sample)) == 0);
+        finish(thread);
+        _exit(0);
+    }
+    EXPECT(1, dp_install("record"));
+    if (which == SAMPLE_BLOCKED) {
+        pthread_t thread = start(blocker);
+        static const char *const sleeps[] = {"block_sleep", "blocker", NULL};
+        static const char *const waits[] = {"block_futex", "blocker", NULL};
+        usleep(30000);
+        for (int i = 0; i < 5; i++, usleep(20000)) {
+            int n = dp_sample_main(sample, sizeof(sample));
+            keep(n);
+            EXPECT(10 + i, sample_ok(n, sleeps));
+        }
+        while (atomic_load(&slept_ms) < 0) usleep(1000);
+        usleep(50000);
+        for (int i = 0; i < 5; i++, usleep(20000)) {
+            int n = dp_sample_main(sample, sizeof(sample));
+            keep(n);
+            EXPECT(20 + i, sample_ok(n, waits));
+        }
+        EXPECT(30, atomic_load(&blocked_result) == 1);
+        atomic_store(&blocked_word, 1);
+        syscall(SYS_futex, &blocked_word, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
+        pthread_join(thread, NULL);
+        printf("  slept %ld ms for 300 ms, %d EINTR restarts, futex result %d\n", atomic_load(&slept_ms),
+               atomic_load(&eintr_count), atomic_load(&blocked_result));
+        // The sleep took its full time and SA_RESTART restarted the untimed futex wait.
+        EXPECT(31, atomic_load(&slept_ms) >= 300 && atomic_load(&slept_ms) < 1000 && atomic_load(&blocked_result) == 0);
+        _exit(0);
+    }
+    pthread_t thread = start(spinner);
+    if (which == SAMPLE_SPIN) {
+        int n = dp_sample_main(sample, sizeof(sample));
+        keep(n);
+        EXPECT(2, sample_ok(n, spins) && !strstr(sample, "\nsignal ") && !memchr(sample, 0, n));
+        printf("  sample record %d bytes; /proc/self/maps %ld bytes\n", n, maps_size());
+    }
+    if (which == SAMPLE_SMALL) {
+        int n = dp_sample_main(sample, sizeof(sample));
+        EXPECT(2, n > 0 && dp_sample_main(sample, n) > 0);
+        memset(sample, 'z', sizeof(sample));
+        EXPECT(3, dp_sample_main(sample, n - 20) == 0 && dp_sample_main(sample, 1) == 0 &&
+                      dp_sample_main(NULL, 1 << 20) == 0 && dp_sample_main(sample, 0) == 0);
+        EXPECT(4, dp_sample_main(sample, sizeof(sample)) > 0);
+    }
+    if (which == SAMPLE_FOREIGN_AFTER) {
+        signal(SIGURG, foreign);
+        EXPECT(2, dp_sample_main(sample, sizeof(sample)) == 0);
+        usleep(50000);
+        EXPECT(3, atomic_load(&foreign_hits) == 0);
+        dp_uninstall();
+        EXPECT(4, urge_action() == foreign && atomic_load(&foreign_hits) == 0);
+    }
+    if (which == SAMPLE_UNSOLICITED) {
+        // Default SIGURG ignores; ours chains to it and records nothing.
+        syscall(SYS_tgkill, getpid(), atomic_load(&target), SIGURG);
+        kill(getpid(), SIGURG);
+        usleep(50000);
+        int n = dp_sample_main(sample, sizeof(sample));
+        keep(n);
+        EXPECT(2, sample_ok(n, spins));
+        for (int i = 0; i < 50; i++) syscall(SYS_tgkill, getpid(), atomic_load(&target), SIGURG);
+        usleep(20000);
+        n = dp_sample_main(sample, sizeof(sample));
+        EXPECT(3, sample_ok(n, spins));
+    }
+    if (which == SAMPLE_STRESS) {
+        for (int i = 0; i < 200; i++, usleep(5000)) {
+            int n = dp_sample_main(sample, sizeof(sample));
+            if (!sample_ok(n, spins)) keep(n);
+            EXPECT(2, sample_ok(n, spins));
+        }
+    }
+    finish(thread);
+    dp_uninstall();
+    _exit(0);
+}
+
 static int test(enum scenario which) {
     if (which == PAC) return pac();
-    if (which == NO_SAMPLER) {
-        char out[64];
-        dp_set_main();
-        return dp_sample_main(out, sizeof(out)) == 0;
+    if (which >= SAMPLE_SPIN) {
+        size = 0;
+        unlink("record");
+        fflush(stdout);
+        pid_t pid = fork();
+        if (!pid) sampler(which);
+        int status;
+        if (pid < 0 || waitpid(pid, &status, 0) != pid) return 0;
+        int fd = open("record", O_RDONLY);
+        ssize_t n = fd < 0 ? 0 : read(fd, data, sizeof(data) - 1);
+        if (fd >= 0) close(fd);
+        size = n > 0 ? n : 0;
+        if (which == SAMPLE_TRACED && WIFEXITED(status) && WEXITSTATUS(status) == 77) return -1;
+        if (!WIFEXITED(status) || WEXITSTATUS(status)) printf("  child status 0x%x\n", status);
+        return WIFEXITED(status) && !WEXITSTATUS(status);
     }
     if (which == INODE) {
         struct stat info;
@@ -352,7 +661,7 @@ int main(void) {
     int failed = 0;
     for (int i = 0; i < COUNT; i++) {
         int ok = test(i);
-        if (ok < 0) printf("SKIP %s (no pointer authentication)\n", names[i]);
+        if (ok < 0) printf("SKIP %s (%s)\n", names[i], i == PAC ? "no pointer authentication" : "ptrace refused");
         else printf("%s %s\n", ok ? "PASS" : "FAIL", names[i]);
         if (!ok) dump();
         fflush(stdout);
