@@ -41,7 +41,8 @@ namespace Duckpanel.Unity.Editor
                     RunAndroid(app, summary.buildStartedAt.ToUniversalTime(), EditorUserBuildSettings.exportAsGoogleAndroidProject,
                         Environment.GetEnvironmentVariable, Logger);
                 else if (summary.platform == BuildTarget.StandaloneOSX)
-                    Run(Path.GetDirectoryName(app), app, null, Environment.GetEnvironmentVariable, Logger);
+                    Run(Path.GetDirectoryName(app), app, null, Environment.GetEnvironmentVariable, Logger,
+                        summary.buildStartedAt.ToUniversalTime());
             }
             catch (Exception)
             {
@@ -50,10 +51,11 @@ namespace Duckpanel.Unity.Editor
         }
 
         internal static void RunAndroid(string output, DateTime startUtc, bool export, Func<string, string> env,
-            Action<string, bool> logger) => Run(null, output, null, env, logger, startUtc, export);
+            Action<string, bool> logger, string unityVersion = null) =>
+            Run(null, output, null, env, logger, startUtc, export, unityVersion);
 
         internal static void Run(string folder, string app, string engine, Func<string, string> env,
-            Action<string, bool> logger, DateTime? androidStart = null, bool export = false)
+            Action<string, bool> logger, DateTime startUtc, bool export = false, string unityVersion = null)
         {
             string token = null;
             void Log(string message, bool warning = false)
@@ -82,9 +84,11 @@ namespace Duckpanel.Unity.Editor
                 };
                 client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
-                bool Upload(string filename, string label, string hash, Stream file, Func<Stream> reopen)
+                bool Upload(string filename, string label, string hash, Stream file, Func<Stream> reopen,
+                    string debugId = null)
                 {
-                    using var check = Send(client, "symbols/check?fingerprint=" + hash, null);
+                    string key = debugId == null ? hash : hash + "-" + debugId;
+                    using var check = Send(client, "symbols/check?fingerprint=" + key, null);
                     if (check.StatusCode == HttpStatusCode.OK)
                     {
                         using var json = check.Content.ReadAsStreamAsync().GetAwaiter().GetResult();
@@ -111,18 +115,53 @@ namespace Duckpanel.Unity.Editor
                     }
 
                     string name = Uri.EscapeDataString(filename);
-                    using var put = Send(client, $"symbols?name={name}&fingerprint={hash}", file, reopen);
+                    string query = $"symbols?name={name}&fingerprint={hash}";
+                    if (debugId != null) query += "&debug_id=" + debugId;
+                    using var put = Send(client, query, file, reopen);
                     if (put.StatusCode == HttpStatusCode.OK || put.StatusCode == HttpStatusCode.Accepted)
                         Log("uploaded " + label);
                     else return Stop(put);
                     return false;
                 }
 
-                if (androidStart.HasValue)
+                const string mapName = "LineNumberMappings.json";
+                bool disabled = bool.TryParse(env("DUCKPANEL_UPLOAD_LINE_MAP"), out bool option) && !option;
+                var mapIds = new HashSet<string>();
+
+                void UploadMaps(string path)
+                {
+                    if (!File.Exists(path) || File.GetLastWriteTimeUtc(path) <= startUtc)
+                    {
+                        if (LineMapArgument.Enabled(env, unityVersion ?? Application.unityVersion))
+                            Log("no IL2CPP line map (LineNumberMappings.json) from this build; C# lines will be missing", true);
+                        return;
+                    }
+                    using var file = File.OpenRead(path);
+                    using var sha = SHA256.Create();
+                    string hash = BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "").ToLowerInvariant();
+                    foreach (string id in mapIds)
+                    {
+                        string label = mapName + " (" + id + ")";
+                        try
+                        {
+                            if (Upload(mapName, label, hash, file, null, id)) return;
+                        }
+                        catch (Exception e)
+                        {
+                            Log(label + " upload failed (" + e.GetType().Name + ")", true);
+                        }
+                    }
+                }
+
+                const string suffix = "_BackUpThisFolder_ButDontShipItWithYourGame";
+                const string symbols = "il2cppOutput/Symbols";
+                if (folder == null)
                 {
                     if (export || Directory.Exists(app))
                     {
-                        Log("exported Gradle project; use the Duckpanel CLI to upload Android symbols");
+                        string map = Path.Combine(app, "unityLibrary/src/main/Il2CppOutputProject/Source", symbols, mapName);
+                        Log("exported Gradle project; use the Duckpanel CLI to upload Android symbols" +
+                            (!disabled && File.Exists(map) ? " and " + map : ""));
                         return;
                     }
                     var backend = PlayerSettings.GetScriptingBackend(UnityEditor.Build.NamedBuildTarget.Android);
@@ -134,7 +173,7 @@ namespace Duckpanel.Unity.Editor
                         .EnumerateFiles("*.symbols.zip")
                         .OrderByDescending(f => f.Name == preferred)
                         .ThenByDescending(f => f.LastWriteTimeUtc)
-                        .FirstOrDefault(f => f.LastWriteTimeUtc >= androidStart.Value ||
+                        .FirstOrDefault(f => f.LastWriteTimeUtc >= startUtc ||
                             packageId.Value != null && packageId.Value == Il2CppId(f.FullName, false));
                     if (zip == null)
                     {
@@ -170,6 +209,7 @@ namespace Duckpanel.Unity.Editor
                         string name = entry.Name;
                         if (name.EndsWith(".dbg", StringComparison.Ordinal) || name.EndsWith(".sym", StringComparison.Ordinal))
                             name = Path.GetFileNameWithoutExtension(name);
+                        if (name == "libil2cpp.so") mapIds.Add(pair.Key);
                         string label = name + " (" + pair.Key + ")";
                         try
                         {
@@ -179,6 +219,12 @@ namespace Duckpanel.Unity.Editor
                         {
                             Log(label + " upload failed (" + e.GetType().Name + ")", true);
                         }
+                    }
+                    if (!disabled && mapIds.Count != 0)
+                    {
+                        string backup = Path.Combine(zip.DirectoryName, Path.GetFileNameWithoutExtension(app) + suffix, symbols, mapName);
+                        UploadMaps(File.Exists(backup) ? backup : Path.Combine(Path.GetDirectoryName(Application.dataPath),
+                            "Library/Bee/artifacts/Android/il2cppOutput/cpp/Symbols", mapName));
                     }
                     return;
                 }
@@ -196,7 +242,10 @@ namespace Duckpanel.Unity.Editor
                             continue;
                         }
 
-                        if (!MachO(path, null)) continue;
+                        var ids = Path.GetFileName(path) == "GameAssembly.dylib" ? new HashSet<Guid>() : null;
+                        if (!MachO(path, ids)) continue;
+                        if (ids != null)
+                            foreach (var id in ids) mapIds.Add(id.ToString());
                         using var file = File.OpenRead(path);
                         using var sha = SHA256.Create();
                         string hash = BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "").ToLowerInvariant();
@@ -206,6 +255,15 @@ namespace Duckpanel.Unity.Editor
                     {
                         Log(label + " upload failed (" + e.GetType().Name + ")", true);
                     }
+                }
+                if (!disabled && mapIds.Count != 0)
+                {
+                    string preferred = Path.GetFileNameWithoutExtension(app) + suffix;
+                    string map = Directory.EnumerateDirectories(folder, "*" + suffix)
+                        .OrderByDescending(dir => Path.GetFileName(dir) == preferred)
+                        .Select(dir => Path.Combine(dir, symbols, mapName))
+                        .FirstOrDefault(path => File.Exists(path) && File.GetLastWriteTimeUtc(path) > startUtc);
+                    UploadMaps(map);
                 }
             }
             catch (Exception e)
@@ -438,7 +496,8 @@ namespace Duckpanel.Unity.Editor
                     if (size < 8 || size > end - pos) break;
                     if (command == 0x1b && size >= 24) // LC_UUID
                     {
-                        ids.Add(new Guid(reader.ReadBytes(16)));
+                        // Native reports format LC_UUID bytes in file order.
+                        ids.Add(Guid.ParseExact(BitConverter.ToString(reader.ReadBytes(16)).Replace("-", ""), "N"));
                         break;
                     }
                     stream.Position = pos + size;

@@ -21,6 +21,9 @@ namespace Duckpanel.Unity.Tests
         private string root, build, app, dwarf, url, state, name, fingerprint;
         private HttpListener server;
         private Thread thread;
+        private readonly List<string> requests = new List<string>();
+        private string mapOption, existingMap;
+        private bool stopMap;
         private int calls, puts, reject;
         private byte[] body;
         private readonly List<string> logs = new List<string>();
@@ -32,6 +35,10 @@ namespace Duckpanel.Unity.Tests
         [SetUp]
         public void SetUp()
         {
+            requests.Clear();
+            existingMap = null;
+            mapOption = "false";
+            stopMap = false;
             logs.Clear();
             warnings.Clear();
             window.Clear();
@@ -59,7 +66,7 @@ namespace Duckpanel.Unity.Tests
         {
             Directory.CreateDirectory(folder);
             File.WriteAllText(Path.Combine(root, file + ".c"), "int main(void) { return 0; }");
-            string arch = file == "UnityPlayer" ? "-arch arm64 -arch x86_64" : "";
+            string arch = file == "UnityPlayer" || file == "GameAssembly" ? "-arch arm64 -arch x86_64" : "";
             foreach (string args in new[]
             {
                 $"clang -g {arch} -c {file}.c -o {file}.o",
@@ -115,6 +122,7 @@ namespace Duckpanel.Unity.Tests
 
         private (int code, string text) Handle(HttpListenerRequest request, HttpListenerResponse response)
         {
+            requests.Add(request.RawUrl);
             calls++;
             if (request.Headers["Authorization"] != "Bearer " + Token || reject == 401)
                 return (401, "bad token " + Token + new string('x', 250));
@@ -127,7 +135,7 @@ namespace Duckpanel.Unity.Tests
             window.Enqueue(DateTime.UtcNow);
             string hash = request.QueryString["fingerprint"];
             if (request.HttpMethod == "GET" && request.Url.AbsolutePath == "/v1/symbols/check")
-                return hash == fingerprint || state != null
+                return hash == existingMap || hash == fingerprint || state != null
                     ? (200, "{\"state\":\"" + (state ?? "ready") + "\"}") : (404, "");
             if (request.HttpMethod != "PUT" || request.Url.AbsolutePath != "/v1/symbols")
                 return (400, "wrong route");
@@ -143,6 +151,8 @@ namespace Duckpanel.Unity.Tests
             using var sha = SHA256.Create();
             if (hash != string.Concat(sha.ComputeHash(body).Select(b => b.ToString("x2"))))
                 return (400, "wrong hash");
+            if (request.QueryString["debug_id"] != null)
+                return stopMap ? (503, "unavailable") : (202, "");
             if (hash == fingerprint) return (200, "");
             fingerprint = hash;
             return (202, "");
@@ -155,23 +165,119 @@ namespace Duckpanel.Unity.Tests
                 "DUCKPANEL_UPLOAD_TOKEN" => token,
                 "DUCKPANEL_URL" => url,
                 "DUCKPANEL_UPLOAD_SYMBOLS" => enabled,
+                "DUCKPANEL_UPLOAD_LINE_MAP" => mapOption,
                 _ => null
             }, (line, warning) =>
             {
                 logs.Add(line);
                 if (warning) warnings.Add(line);
-            });
+            }, startUtc: DateTime.UtcNow.AddMinutes(-1), unityVersion: "6000.0");
         }
 
         private void Android(bool export = false, string output = null)
         {
             SymbolUpload.RunAndroid(output ?? Path.Combine(build, "Game.aab"), DateTime.UtcNow.AddMinutes(-1),
-                export, key => key == "DUCKPANEL_UPLOAD_TOKEN" ? Token : key == "DUCKPANEL_URL" ? url : null,
+                export, key => key == "DUCKPANEL_UPLOAD_LINE_MAP" ? mapOption :
+                    key == "DUCKPANEL_UPLOAD_TOKEN" ? Token : key == "DUCKPANEL_URL" ? url : null,
                 (line, warning) =>
                 {
                     logs.Add(line);
                     if (warning) warnings.Add(line);
-                });
+                }, unityVersion: "2022.3");
+        }
+
+        private const string Map = "LineNumberMappings.json";
+        private const string Hash = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
+        private string WriteMap(string relative = "Game_BackUpThisFolder_ButDontShipItWithYourGame/il2cppOutput/Symbols")
+        {
+            string path = Path.Combine(Directory.CreateDirectory(Path.Combine(build, relative)).FullName, Map);
+            File.WriteAllText(path, "{}");
+            return path;
+        }
+
+        private string[] AssemblyIds()
+        {
+            string source = MakeSymbols("GameAssembly", build);
+            File.Move(source, source + ".dylib");
+            using var process = Process.Start(new ProcessStartInfo("xcrun", "dwarfdump --uuid GameAssembly")
+                { WorkingDirectory = root, UseShellExecute = false, RedirectStandardOutput = true });
+            var ids = process.StandardOutput.ReadToEnd().Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(line => line.Split(' ')[1].ToLowerInvariant()).ToArray();
+            process.WaitForExit();
+            Assert.AreEqual(2, ids.Length);
+            return ids;
+        }
+
+        private static string Check(string id) => "/v1/symbols/check?fingerprint=" + Hash + "-" + id;
+        private static string Put(string id) => "/v1/symbols?name=" + Map + "&fingerprint=" + Hash + "&debug_id=" + id;
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void UniversalMap(bool cached)
+        {
+            mapOption = null;
+            var ids = AssemblyIds();
+            WriteMap();
+            if (cached) existingMap = Hash + "-" + ids[0];
+            Upload();
+            Assert.AreEqual(4, requests.FindIndex(r => r.Contains(Hash)));
+            foreach (string id in ids)
+            {
+                CollectionAssert.Contains(requests, Check(id));
+                if (cached && id == ids[0]) CollectionAssert.DoesNotContain(requests, Put(id));
+                else Assert.AreEqual(Put(id), requests[requests.IndexOf(Check(id)) + 1]);
+            }
+            Assert.AreEqual(cached ? 3 : 4, puts);
+            Assert.IsEmpty(warnings);
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void NoFreshMap(bool stale)
+        {
+            mapOption = null;
+            AssemblyIds();
+            if (stale) File.SetLastWriteTimeUtc(WriteMap(), DateTime.UtcNow.AddDays(-1));
+            Upload();
+            Assert.AreEqual(4, calls);
+            Assert.AreEqual("duckpanel: no IL2CPP line map (LineNumberMappings.json) from this build; C# lines will be missing", warnings.Single());
+        }
+
+        [TestCase(null, false)]
+        [TestCase("false", false)]
+        [TestCase("true", true)]
+        public void AndroidMaps(string option, bool stop)
+        {
+            mapOption = option;
+            stopMap = stop;
+            WriteMap();
+            using (var archive = ZipFile.Open(Archive, ZipArchiveMode.Create))
+                foreach (byte id in new byte[] { 1, 2 })
+                {
+                    using var entry = archive.CreateEntry(id + "/libil2cpp.so" + (id == 1 ? ".sym" : ".dbg")).Open();
+                    byte[] bytes = Elf(".symtab", id);
+                    entry.Write(bytes, 0, bytes.Length);
+                }
+            Android();
+            Assert.AreEqual(option == "false" ? 4 : stop ? 6 : 8, calls);
+            if (stop) StringAssert.Contains("503", warnings.Single());
+            else Assert.IsEmpty(warnings);
+            if (option == null)
+                foreach (string id in new[] { "010dceb9a7263667", "020dceb9a7263667" })
+                {
+                    CollectionAssert.Contains(requests, Check(id));
+                    CollectionAssert.Contains(requests, Put(id));
+                }
+        }
+
+        [Test]
+        public void ExportMap()
+        {
+            mapOption = "true";
+            string path = WriteMap("unityLibrary/src/main/Il2CppOutputProject/Source/il2cppOutput/Symbols");
+            Android(true, build);
+            StringAssert.Contains(path, logs.Single());
+            Assert.Zero(calls);
         }
 
         private static byte[] Elf(string section, byte first)
