@@ -1,9 +1,15 @@
 using System;
+using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.RegularExpressions;
+using UnityEditor;
+using UnityEditor.Build;
+using UnityEditor.Build.Reporting;
+using Debug = UnityEngine.Debug;
 
 namespace Duckpanel.Unity.Editor
 {
@@ -70,7 +76,7 @@ namespace Duckpanel.Unity.Editor
                 "GITHUB_HEAD_REF", "CI_MERGE_REQUEST_SOURCE_BRANCH_NAME", "CI_COMMIT_BRANCH",
                 "VERCEL_GIT_COMMIT_REF", "CF_PAGES_BRANCH", "BITBUCKET_BRANCH", "CIRCLE_BRANCH",
                 "BITRISE_GIT_BRANCH");
-            var remote = Present(options.repository) ?? git.repository;
+            var remote = Present(options.repository) ?? Present(git.repository);
             if (remote == null)
             {
                 var server = Present(env("GITHUB_SERVER_URL"));
@@ -110,6 +116,120 @@ namespace Duckpanel.Unity.Editor
             request.Content = new ByteArrayContent(Encoding.UTF8.GetBytes(body));
             request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
             return request;
+        }
+    }
+
+    internal sealed class ReleaseBuild : IPostprocessBuildWithReport
+    {
+        public int callbackOrder => 1001;
+
+        public void OnPostprocessBuild(BuildReport report)
+        {
+            try
+            {
+                var summary = report.summary;
+                if (summary.result == BuildResult.Failed || summary.result == BuildResult.Cancelled) return;
+                Run(summary.platform, (summary.options & BuildOptions.Development) != 0, PlayerSettings.bundleVersion,
+                    () => PlayerSettings.Android.bundleVersionCode, () => PlayerSettings.iOS.buildNumber,
+                    () => PlayerSettings.tvOS.buildNumber, () => PlayerSettings.macOS.buildNumber,
+                    Directory.GetParent(UnityEngine.Application.dataPath).FullName, Environment.GetEnvironmentVariable,
+                    (line, warning) =>
+                    {
+                        if (warning) Debug.LogWarning(line);
+                        else Debug.Log(line);
+                    });
+            }
+            catch (Exception)
+            {
+                Debug.LogWarning("duckpanel: release not registered");
+            }
+        }
+
+        static string Git(string folder, string args)
+        {
+            try
+            {
+                var start = new ProcessStartInfo("git", args)
+                {
+                    WorkingDirectory = folder, UseShellExecute = false, CreateNoWindow = true,
+                    RedirectStandardOutput = true, RedirectStandardError = true
+                };
+                start.Environment.Remove("GIT_DIR");
+                start.Environment.Remove("GIT_WORK_TREE");
+                using var process = Process.Start(start);
+                var output = process.StandardOutput.ReadToEndAsync();
+                process.BeginErrorReadLine();
+                if (!process.WaitForExit(3000))
+                {
+                    process.Kill();
+                    return null;
+                }
+                return process.ExitCode == 0 && output.Wait(1000) ? output.Result.Trim() : null;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        internal static void Run(BuildTarget target, bool development, string version, Func<int> android,
+            Func<string> ios, Func<string> tvos, Func<string> macos, string project, Func<string, string> env,
+            Action<string, bool> logger, int timeoutMs = 10000)
+        {
+            if (development) return;
+            string token = null, name = null;
+            void Log(string message, bool warning = false)
+            {
+                var line = "duckpanel: " + message;
+                if (!string.IsNullOrEmpty(token)) line = line.Replace(token, "[redacted]");
+                logger(line.Replace('\r', ' ').Replace('\n', ' '), warning);
+            }
+
+            try
+            {
+                token = env("DUCKPANEL_UPLOAD_TOKEN");
+                name = env("DUCKPANEL_RELEASE");
+                if (string.IsNullOrEmpty(name))
+                {
+                    if (string.IsNullOrEmpty(version)) return;
+                    name = ReleaseStamp.Text(target, version, android, ios, tvos, macos) ?? version;
+                }
+                if (!ReleaseRegister.Registers(name))
+                {
+                    Log("release name exceeds 200 characters", true);
+                    return;
+                }
+                if (string.IsNullOrWhiteSpace(token))
+                {
+                    Log("no DUCKPANEL_UPLOAD_TOKEN; release not registered");
+                    return;
+                }
+                var url = env("DUCKPANEL_URL");
+                var address = ReleaseRegister.Base(string.IsNullOrEmpty(url) ? "https://ingest.duckpanel.io" : url);
+                if (address == null)
+                {
+                    Log("invalid DUCKPANEL_URL; release not registered", true);
+                    return;
+                }
+
+                bool tracked = Git(project, "rev-parse HEAD:./") != null;
+                var fields = ReleaseRegister.Sources(default, tracked, tracked
+                    ? (Git(project, "rev-parse HEAD"), Git(project, "branch --show-current"),
+                        Git(project, "remote get-url origin")) : default, env);
+                using var request = ReleaseRegister.Request(address, name, token, ReleaseRegister.Body(fields, null));
+                using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+                {
+                    Timeout = TimeSpan.FromMilliseconds(timeoutMs)
+                };
+                using var response = client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead)
+                    .GetAwaiter().GetResult();
+                if (response.IsSuccessStatusCode) Log($"release {name} registered");
+                else Log($"release {name} not registered (HTTP {(int)response.StatusCode})", true);
+            }
+            catch (Exception)
+            {
+                Log($"release {name} not registered (no answer)", true);
+            }
         }
     }
 }

@@ -38,7 +38,13 @@ class Fake(run.Ingest):
 
     def do_PUT(self):
         url = urlsplit(self.path)
-        if url.path != "/v1/symbols" or self.headers.get("Authorization") != "Bearer " + token:
+        if self.headers.get("Authorization") != "Bearer " + token:
+            return self.send_error(403)
+        if url.path.startswith("/v1/releases/"):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(201)
+            return self.end_headers()
+        if url.path != "/v1/symbols":
             return self.send_error(403)
         params = parse_qs(url.query)
         body = bytearray()

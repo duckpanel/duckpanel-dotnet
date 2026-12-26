@@ -1,17 +1,241 @@
 #if UNITY_EDITOR_OSX || !UNITY_EDITOR
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Threading.Tasks;
 using Duckpanel.Unity.Editor;
 using NUnit.Framework;
+using UnityEditor;
 using Map = System.Collections.Generic.Dictionary<string, object>;
 
 namespace Duckpanel.Unity.Tests
 {
+    public class ReleaseBuildTests
+    {
+        const string Token = "fixture-secret";
+        string root, project, url, body, method, path, auth, contentType;
+        readonly Dictionary<string, string> env = new Dictionary<string, string>();
+        readonly List<(string line, bool warning)> logs = new List<(string, bool)>();
+        int calls;
+        volatile bool closing;
+
+        [SetUp]
+        public void Setup()
+        {
+            project = root = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString())).FullName;
+            var socket = new TcpListener(IPAddress.Loopback, 0);
+            socket.Start();
+            url = "http://127.0.0.1:" + ((IPEndPoint)socket.LocalEndpoint).Port;
+            socket.Stop();
+            calls = 0;
+            logs.Clear();
+            env.Clear();
+            env["DUCKPANEL_URL"] = url;
+            env["DUCKPANEL_UPLOAD_TOKEN"] = Token;
+        }
+
+        [TearDown]
+        public void Cleanup()
+        {
+            Directory.Delete(root, true);
+            foreach (var log in logs) StringAssert.DoesNotContain(Token, log.line);
+        }
+
+        void Run(int status = 201, BuildTarget target = BuildTarget.StandaloneWindows64,
+            string version = "1", bool development = false)
+        {
+            using var server = new HttpListener();
+            server.Prefixes.Add(url + "/");
+            server.Start();
+            closing = false;
+            var worker = Task.Run(() =>
+            {
+                while (!closing)
+                {
+                    HttpListenerContext context;
+                    try { context = server.GetContext(); }
+                    catch (Exception) when (closing) { return; }
+                    calls++;
+                    var request = context.Request;
+                    method = request.HttpMethod;
+                    path = request.RawUrl;
+                    auth = request.Headers["Authorization"];
+                    contentType = request.ContentType;
+                    body = new StreamReader(request.InputStream).ReadToEnd();
+                    if (status == 0) continue;
+                    using var response = context.Response;
+                    response.StatusCode = status;
+                    if (status == 302 && calls == 1) response.RedirectLocation = url + "/other";
+                    response.ContentLength64 = 0;
+                }
+            });
+            ReleaseBuild.Run(target, development, version, () => 12, () => "13", () => "14", () => "15",
+                project, key => env.TryGetValue(key, out var value) ? value : null,
+                (line, warning) => logs.Add((line, warning)), status == 0 ? 500 : 5000);
+            closing = true;
+            server.Close();
+            worker.GetAwaiter().GetResult();
+        }
+
+        [TestCase(BuildTarget.Android, "1 (12)")]
+        [TestCase(BuildTarget.iOS, "1 (13)")]
+        [TestCase(BuildTarget.tvOS, "1 (14)")]
+        [TestCase(BuildTarget.StandaloneOSX, "1 (15)")]
+        [TestCase(BuildTarget.StandaloneWindows64, "1")]
+        public void Registers(BuildTarget target, string name)
+        {
+            Run(target: target);
+            Assert.AreEqual(1, calls);
+            Assert.AreEqual("PUT", method);
+            Assert.AreEqual(ReleaseRegister.Path(name), path);
+            Assert.AreEqual("Bearer " + Token, auth);
+            Assert.AreEqual("application/json", contentType);
+            Assert.AreEqual("{}", body);
+            Assert.AreEqual(("duckpanel: release " + name + " registered", false), logs.Single());
+        }
+
+        [Test]
+        public void OverrideWithoutSymbols()
+        {
+            env["DUCKPANEL_UPLOAD_SYMBOLS"] = "false";
+            env["DUCKPANEL_RELEASE"] = "custom";
+            Run(200, BuildTarget.Android);
+            Assert.AreEqual("/v1/releases/custom", path);
+            Assert.AreEqual(("duckpanel: release custom registered", false), logs.Single());
+        }
+
+        [TestCase(401)]
+        [TestCase(429)]
+        [TestCase(500)]
+        [TestCase(302)]
+        [TestCase(0)]
+        public void WarnsOnce(int status)
+        {
+            env["DUCKPANEL_RELEASE"] = Token;
+            env["DUCKPANEL_URL"] += "/" + Token;
+            Run(status);
+            Assert.AreEqual(1, calls);
+            Assert.IsTrue(logs.Single().warning);
+            StringAssert.Contains(status == 0 ? "no answer" : "HTTP " + status, logs.Single().line);
+        }
+        [Test]
+        public void DefaultTimeout() =>
+            Assert.AreEqual(10000, typeof(ReleaseBuild).GetMethod("Run",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)
+                .GetParameters().Last().DefaultValue);
+
+        [TestCase(true, "1")]
+        [TestCase(false, "")]
+        public void Skips(bool development, string version)
+        {
+            Run(target: BuildTarget.Android, development: development, version: version);
+            Assert.Zero(calls);
+            Assert.IsEmpty(logs);
+        }
+
+        [Test]
+        public void MissingToken()
+        {
+            env.Remove("DUCKPANEL_UPLOAD_TOKEN");
+            Run();
+            Assert.Zero(calls);
+            Assert.IsFalse(logs.Single().warning);
+        }
+
+        [TestCase("https://example.com?x=1")]
+        [TestCase("https://example.com#f")]
+        [TestCase("example.com")]
+        public void BadAddress(string address)
+        {
+            env["DUCKPANEL_URL"] = address;
+            WarnsWithoutRequest();
+        }
+
+        [Test]
+        public void InvalidToken()
+        {
+            env["DUCKPANEL_UPLOAD_TOKEN"] = Token + "\ninvalid";
+            WarnsWithoutRequest();
+        }
+
+        [Test]
+        public void TooLong()
+        {
+            env["DUCKPANEL_RELEASE"] = new string('a', 201);
+            WarnsWithoutRequest();
+        }
+
+        void WarnsWithoutRequest()
+        {
+            Run();
+            Assert.Zero(calls);
+            Assert.IsTrue(logs.Single().warning);
+        }
+
+        string Git(string args)
+        {
+            var start = new ProcessStartInfo("git", args)
+            {
+                WorkingDirectory = root, UseShellExecute = false, RedirectStandardOutput = true
+            };
+            start.Environment.Remove("GIT_DIR");
+            start.Environment.Remove("GIT_WORK_TREE");
+            using var process = Process.Start(start);
+            var result = process.StandardOutput.ReadToEnd().Trim();
+            process.WaitForExit();
+            Assert.Zero(process.ExitCode, args);
+            return result;
+        }
+
+        [TestCase("root")]
+        [TestCase("tracked")]
+        [TestCase("untracked")]
+        [TestCase("none")]
+        public void Sources(string layout)
+        {
+            if (layout != "root") project = Directory.CreateDirectory(Path.Combine(root, "project")).FullName;
+            var tracked = layout == "root" || layout == "tracked";
+            if (layout != "none")
+            {
+                Git("init -b game --object-format=sha1");
+                Git("config user.name Test");
+                Git("config user.email test@example.com");
+                Git("remote add origin git@github.com:acme/game.git");
+                File.WriteAllText(Path.Combine(tracked ? project : root, "file.txt"), "test");
+                Git("add -f .");
+                Git("-c commit.gpgsign=false commit -m test");
+            }
+            env["GITHUB_SHA"] = new string('a', 40);
+            env["GITHUB_HEAD_REF"] = "ci";
+            env["GITHUB_SERVER_URL"] = "https://github.com";
+            env["GITHUB_REPOSITORY"] = "acme/ci";
+            Run();
+            Assert.AreEqual(new Map
+            {
+                ["commit"] = tracked ? Git("rev-parse HEAD") : env["GITHUB_SHA"],
+                ["branch"] = tracked ? "game" : "ci",
+                ["repository"] = tracked ? "https://github.com/acme/game" : "https://github.com/acme/ci"
+            }, Json.Read(body));
+        }
+    }
+
     public class ReleaseRegisterTests
     {
         Map cases;
+
+        [TestCase("", "https://example.com/game")]
+        [TestCase(null, "https://example.com/game")]
+        [TestCase("../app", null)]
+        public void OnlyMissingOriginUsesEnvironment(string remote, string expected)
+        {
+            var fields = ReleaseRegister.Sources(default, true, (null, null, remote),
+                key => key == "CI_PROJECT_URL" ? "https://example.com/game" : null);
+            Assert.AreEqual(expected, fields.repository);
+        }
 
         [Test]
         public void EscapesPathBytes()

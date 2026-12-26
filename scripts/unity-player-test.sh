@@ -25,4 +25,5 @@ xcrun clang -arch arm64 -arch x86_64 -std=c11 -Wall -Wextra -Werror -O2 -fno-omi
 xcrun clang -arch arm64 -arch x86_64 -dynamiclib -install_name @rpath/libplayerfault.dylib "$scratch/fault.o" -o "$lib"
 xcrun dsymutil "$lib" -o "$scratch/fault.dSYM"
 export DUCKPANEL_UPLOAD_SYMBOLS=false
+unset DUCKPANEL_UPLOAD_TOKEN
 python3 -Eu unity/PlayerTest/run.py "$scratch"
