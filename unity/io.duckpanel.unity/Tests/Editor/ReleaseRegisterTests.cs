@@ -13,6 +13,34 @@ namespace Duckpanel.Unity.Tests
     {
         Map cases;
 
+        [Test]
+        public void EscapesPathBytes()
+        {
+            Assert.AreEqual("/v1/releases/%21%27%28%29%2A%EF%BF%BD", ReleaseRegister.Path("!'()*\ud800"));
+        }
+
+        [Test]
+        public void EscapesBody()
+        {
+            const string text = "\"\\\n\t\u0001/東京";
+            var body = ReleaseRegister.Body((null, text, null), null);
+            Assert.AreEqual(text, ((Map)Json.Read(body))["branch"]);
+            StringAssert.Contains("\\u000A", body);
+        }
+
+        [Test]
+        public void EscapesLoneSurrogate()
+        {
+            Assert.AreEqual("{\"branch\":\"\\uD800\"}", ReleaseRegister.Body((null, "\ud800", null), null));
+        }
+
+        [TestCase(" https://example.com")]
+        [TestCase("https://example.com/ ")]
+        [TestCase("https://example.com/a b")]
+        [TestCase("https://example.com/?")]
+        [TestCase("https://example.com/#")]
+        public void InvalidAddress(string address) => Assert.IsNull(ReleaseRegister.Base(address));
+
         [OneTimeSetUp]
         public void LoadCases()
         {
@@ -117,7 +145,7 @@ namespace Duckpanel.Unity.Tests
                 "<upload token>", Body((Map)expected["body"])))
             {
                 Assert.AreEqual(expected["method"], request.Method.Method);
-                Assert.AreEqual(expected["path"], request.RequestUri.AbsolutePath);
+                StringAssert.EndsWith((string)expected["path"], request.RequestUri.OriginalString);
                 Assert.AreEqual(headers["authorization"], request.Headers.Authorization.ToString());
                 Assert.AreEqual(headers["content-type"], request.Content.Headers.ContentType.ToString());
                 Assert.AreEqual(expected["body"], Json.Read(request.Content.ReadAsStringAsync().Result));

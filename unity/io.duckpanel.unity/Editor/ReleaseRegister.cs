@@ -1,10 +1,7 @@
 using System;
-using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
-using System.Runtime.Serialization.Json;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -12,7 +9,18 @@ namespace Duckpanel.Unity.Editor
 {
     internal static class ReleaseRegister
     {
-        internal static string Path(string name) => "/v1/releases/" + Uri.EscapeDataString(name);
+        internal static string Path(string name)
+        {
+            var path = new StringBuilder("/v1/releases/");
+            foreach (byte b in Encoding.UTF8.GetBytes(name))
+            {
+                char c = (char)b;
+                if (c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || "-._~".Contains(c))
+                    path.Append(c);
+                else path.Append('%').Append(b.ToString("X2"));
+            }
+            return path.ToString();
+        }
 
         static bool Fits(string value, int limit) =>
             !string.IsNullOrEmpty(value) && value.Count(c => !char.IsLowSurrogate(c)) <= limit;
@@ -23,7 +31,7 @@ namespace Duckpanel.Unity.Editor
 
         internal static string Base(string address) =>
             Uri.TryCreate(address, UriKind.Absolute, out var uri) && Http(uri) &&
-            uri.Query == "" && uri.Fragment == "" ? address.TrimEnd('/') : null;
+            !address.Any(c => char.IsWhiteSpace(c) || c == '?' || c == '#') ? address.TrimEnd('/') : null;
 
         internal static string Repository(string remote)
         {
@@ -74,18 +82,25 @@ namespace Duckpanel.Unity.Editor
 
         internal static string Body((string commit, string branch, string repository) fields, string updateId)
         {
-            var values = new Dictionary<string, string>();
-            if (Fits(fields.commit, 500)) values["commit"] = fields.commit;
-            if (Fits(fields.branch, 500)) values["branch"] = fields.branch;
-            if (Fits(fields.repository, 500)) values["repository"] = fields.repository;
-            if (Fits(updateId, 500)) values["update_id"] = updateId;
-
-            var settings = new DataContractJsonSerializerSettings { UseSimpleDictionaryFormat = true };
-            using (var stream = new MemoryStream())
+            var json = new StringBuilder("{");
+            void Add(string key, string value)
             {
-                new DataContractJsonSerializer(values.GetType(), settings).WriteObject(stream, values);
-                return Encoding.UTF8.GetString(stream.ToArray());
+                if (!Fits(value, 500)) return;
+                if (json.Length > 1) json.Append(',');
+                json.Append('"').Append(key).Append("\":\"");
+                foreach (char c in value)
+                {
+                    if (c == '"' || c == '\\' || c < ' ' || char.IsSurrogate(c))
+                        json.Append("\\u").Append(((int)c).ToString("X4"));
+                    else json.Append(c);
+                }
+                json.Append('"');
             }
+            Add("commit", fields.commit);
+            Add("branch", fields.branch);
+            Add("repository", fields.repository);
+            Add("update_id", updateId);
+            return json.Append('}').ToString();
         }
 
         internal static HttpRequestMessage Request(string address, string name, string token, string body)
