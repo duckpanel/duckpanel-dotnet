@@ -145,10 +145,12 @@ namespace Duckpanel.Unity.Editor
             }
         }
 
-        static string Git(string folder, string args)
+        static string Git(string folder, string args, Stopwatch timer)
         {
             try
             {
+                int Remaining() => (int)Math.Max(0, 3000 - timer.ElapsedMilliseconds);
+                if (Remaining() == 0) return null;
                 var start = new ProcessStartInfo("git", args)
                 {
                     WorkingDirectory = folder, UseShellExecute = false, CreateNoWindow = true,
@@ -156,15 +158,17 @@ namespace Duckpanel.Unity.Editor
                 };
                 start.Environment.Remove("GIT_DIR");
                 start.Environment.Remove("GIT_WORK_TREE");
+                start.Environment["GIT_TERMINAL_PROMPT"] = "0";
+                start.Environment["GIT_OPTIONAL_LOCKS"] = "0";
                 using var process = Process.Start(start);
                 var output = process.StandardOutput.ReadToEndAsync();
                 process.BeginErrorReadLine();
-                if (!process.WaitForExit(3000))
+                if (!process.WaitForExit(Remaining()))
                 {
                     process.Kill();
                     return null;
                 }
-                return process.ExitCode == 0 && output.Wait(1000) ? output.Result.Trim() : null;
+                return process.ExitCode == 0 && output.Wait(Remaining()) ? output.Result.Trim() : null;
             }
             catch (Exception)
             {
@@ -212,10 +216,12 @@ namespace Duckpanel.Unity.Editor
                     return;
                 }
 
-                bool tracked = Git(project, "rev-parse HEAD:./") != null;
+                var timer = Stopwatch.StartNew();
+                string Lookup(string args) => Git(project, args, timer);
+                bool tracked = Lookup("rev-parse HEAD:./") != null;
                 var fields = ReleaseRegister.Sources(default, tracked, tracked
-                    ? (Git(project, "rev-parse HEAD"), Git(project, "branch --show-current"),
-                        Git(project, "remote get-url origin")) : default, env);
+                    ? (Lookup("rev-parse HEAD"), Lookup("branch --show-current"),
+                        Lookup("remote get-url origin")) : default, env);
                 using var request = ReleaseRegister.Request(address, name, token, ReleaseRegister.Body(fields, null));
                 using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
                 {

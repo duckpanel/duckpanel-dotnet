@@ -75,7 +75,7 @@ namespace Duckpanel.Unity.Tests
             });
             ReleaseBuild.Run(target, development, version, () => 12, () => "13", () => "14", () => "15",
                 project, key => env.TryGetValue(key, out var value) ? value : null,
-                (line, warning) => logs.Add((line, warning)), status == 0 ? 500 : 5000);
+                (line, warning) => logs.Add((line, warning)), status == 0 ? 2000 : 5000);
             closing = true;
             server.Close();
             worker.GetAwaiter().GetResult();
@@ -104,6 +104,7 @@ namespace Duckpanel.Unity.Tests
             env["DUCKPANEL_UPLOAD_SYMBOLS"] = "false";
             env["DUCKPANEL_RELEASE"] = "custom";
             Run(200, BuildTarget.Android);
+            Assert.AreEqual(1, calls);
             Assert.AreEqual("/v1/releases/custom", path);
             Assert.AreEqual(("duckpanel: release custom registered", false), logs.Single());
         }
@@ -117,7 +118,9 @@ namespace Duckpanel.Unity.Tests
         {
             env["DUCKPANEL_RELEASE"] = Token;
             env["DUCKPANEL_URL"] += "/" + Token;
+            var timer = Stopwatch.StartNew();
             Run(status);
+            if (status == 0) Assert.Less(timer.ElapsedMilliseconds, 9000);
             Assert.AreEqual(1, calls);
             Assert.IsTrue(logs.Single().warning);
             StringAssert.Contains(status == 0 ? "no answer" : "HTTP " + status, logs.Single().line);
@@ -191,6 +194,30 @@ namespace Duckpanel.Unity.Tests
             return result;
         }
 
+        [Test]
+        public void GitLookupsShareTimeout()
+        {
+            var git = Path.Combine(root, "git");
+            File.WriteAllText(git, "#!/bin/sh\necho \"$GIT_TERMINAL_PROMPT:$GIT_OPTIONAL_LOCKS\" >> lookups\n" +
+                "if [ \"$2\" = HEAD:./ ]; then echo tracked; else exec sleep 6; fi\n");
+            using var chmod = Process.Start("/bin/chmod", $"+x \"{git}\"");
+            chmod.WaitForExit();
+            var original = Environment.GetEnvironmentVariable("PATH");
+            try
+            {
+                Environment.SetEnvironmentVariable("PATH", root + Path.PathSeparator + original);
+                var timer = Stopwatch.StartNew();
+                Run();
+                Assert.Less(timer.ElapsedMilliseconds, 7000);
+                Assert.AreEqual(1, calls);
+                Assert.AreEqual(new[] { "0:0", "0:0" }, File.ReadAllLines(Path.Combine(root, "lookups")));
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("PATH", original);
+            }
+        }
+
         [TestCase("root")]
         [TestCase("tracked")]
         [TestCase("untracked")]
@@ -214,6 +241,7 @@ namespace Duckpanel.Unity.Tests
             env["GITHUB_SERVER_URL"] = "https://github.com";
             env["GITHUB_REPOSITORY"] = "acme/ci";
             Run();
+            Assert.AreEqual(1, calls);
             Assert.AreEqual(new Map
             {
                 ["commit"] = tracked ? Git("rev-parse HEAD") : env["GITHUB_SHA"],
