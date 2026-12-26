@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- After a non-development player build, the Unity Editor now registers the
+  release and any known commit if `DUCKPANEL_UPLOAD_TOKEN` is set.
+  `DUCKPANEL_RELEASE` overrides the registered name.
 - **Notable** — Unity players on Android, iOS, tvOS and macOS now get a
   default release. Errors that previously had no release now carry one.
   Release-based views and regressions may split from earlier builds.

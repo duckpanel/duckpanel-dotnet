@@ -115,6 +115,40 @@ Do not commit `Assets/DuckpanelGeneratedRelease`. The package removes this
 temporary folder after the build. If a batch-mode build fails, the Editor
 removes it the next time it opens.
 
+### Release registration after a Unity build
+
+After a successful player build, the Unity Editor registers the release
+on every target. Development builds are never registered. The Editor sends
+the name and, when known, the commit, branch and repository so the server
+knows the release and its commit before the first event arrives.
+
+Set `DUCKPANEL_UPLOAD_TOKEN` in the environment of the Editor or build
+machine. Use the same token as for symbol upload. In CI and Unity Build
+Automation, set it as a secret environment variable for the build job.
+Never commit it. Without a token, the Editor skips registration and writes
+one line to the build log. For self-hosting, set `DUCKPANEL_URL` as for
+symbol upload. `DUCKPANEL_UPLOAD_SYMBOLS=false` turns off only symbol upload.
+The Editor makes one registration request with a 10-second timeout.
+A failure logs one warning and the build continues.
+
+The Editor registers the name in `DUCKPANEL_RELEASE` if set in the build
+environment. Otherwise it uses `<Version> (<build number>)` on Android,
+iOS, tvOS and macOS when a build number is available. It uses Version
+alone on Windows, Linux and other targets or when the build number is
+missing. If your game sets `Release`, set `DUCKPANEL_RELEASE` to the same
+text so the registered name matches what the game sends.
+
+On iOS, Unity registers the release when it writes the Xcode project.
+It cannot see a build number changed later in Xcode for the archive.
+Change the number in Unity or set `DUCKPANEL_RELEASE` to the final
+`<Version> (<build number>)` when building from Unity.
+
+The Editor reads the commit, branch and repository from `git` when Git
+tracks the project folder, even in a subfolder of a larger repository.
+For missing values it checks CI variables such as `GITHUB_SHA`,
+`CI_COMMIT_SHA`, `GITHUB_HEAD_REF` and `CI_COMMIT_BRANCH`. It leaves out
+anything still unknown.
+
 ## Groups
 
 Use `Group(type, id, properties)` to associate events with an account.
