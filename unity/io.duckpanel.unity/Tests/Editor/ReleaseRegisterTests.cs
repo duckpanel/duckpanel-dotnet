@@ -293,15 +293,85 @@ namespace Duckpanel.Unity.Tests
         }
 
         [Test]
+        public void FileNamedHead()
+        {
+            Init();
+            File.WriteAllText(Path.Combine(root, "HEAD"), "text");
+            Git("add -- HEAD");
+            Git("commit -m file");
+            var json = (Map)Json.Read(ReleaseBuild.History(root, Array.Empty<string>(),
+                Stopwatch.StartNew(), 5000, "{}"));
+            var commit = (Map)((List<object>)json["commits"]).Single();
+            Assert.AreEqual("HEAD", ((List<object>)commit["files"]).Single());
+        }
+
+        void WithLogScript(string script)
+        {
+            var git = Path.Combine(root, "git");
+            File.WriteAllText(git, "#!/bin/sh\ncase \" $* \" in\n*' log '*) " + script +
+                ";;\nesac\nexec /usr/bin/git \"$@\"\n");
+            using var chmod = Process.Start("/bin/chmod", $"+x \"{git}\"");
+            chmod.WaitForExit();
+            var original = Environment.GetEnvironmentVariable("PATH");
+            try
+            {
+                Environment.SetEnvironmentVariable("PATH", root + Path.PathSeparator + original);
+                Replay("01", "02");
+            }
+            finally { Environment.SetEnvironmentVariable("PATH", original); }
+        }
+
+        [Test]
+        public void OverridesLocalLogConfig()
+        {
+            Init();
+            Git("config log.showSignature true");
+            Git("config i18n.logOutputEncoding ISO-8859-1");
+            Git("commit --allow-empty -m café");
+            WithLogScript("echo \"$*\" > args");
+            StringAssert.Contains("-c log.showSignature=false -c i18n.logOutputEncoding=UTF-8 log ",
+                File.ReadAllText(Path.Combine(root, "args")));
+            var commit = (Map)((List<object>)requests[1].json["commits"]).Single();
+            Assert.AreEqual("café", commit["message"]);
+        }
+
+        static string SpecialText => new string(Enumerable.Range(1, 29).Select(i => (char)i).ToArray())
+            + "\u007f\u2028\\u0041\"\\東京";
+
+        [TestCase(0)]
+        [TestCase(30)]
+        [TestCase(31)]
+        public void AuthorControls(int separator)
+        {
+            var id = Init();
+            // Git removes line feeds from identities. Supply the raw log record to exercise every character.
+            var author = "Test" + SpecialText + "😀" + (separator == 0 ? "" : ((char)separator).ToString());
+            File.WriteAllText(Path.Combine(root, "record"), "\u001e" + id + "\u001f" + author +
+                "\u001ftest@example.invalid\u001f2026-12-28T10:02:11+01:00\u001fbase\u001f\0");
+            WithLogScript("exec cat record");
+            if (separator == 0)
+            {
+                var commit = (Map)((List<object>)requests[1].json["commits"]).Single();
+                Assert.AreEqual(author, ((Map)commit["author"])["name"]);
+            }
+            else
+            {
+                Plain(2);
+                Assert.AreEqual(2, logs.Count);
+                Assert.AreEqual(("duckpanel: commit list not sent (git)", true), logs.First());
+            }
+        }
+
+        [Test]
         public void TextRoundTrip()
         {
             var id = Init();
             Git("checkout --detach");
             env["GITHUB_HEAD_REF"] = new string(Enumerable.Range(1, 31).Select(i => (char)i).ToArray());
-            const string file = "東京\"\\\t😀.txt";
-            File.WriteAllText(Path.Combine(root, file), "text");
+            var files = new[] { "a\"b", "a\\b", "a\tb", "東京😀.txt", "a\nb" };
+            foreach (var file in files) File.WriteAllText(Path.Combine(root, file), "text");
             Git("add .");
-            var message = "\"\\\n\t😀".PadRight(4000, 'x') + "😀";
+            var message = ("Test" + SpecialText).PadRight(3999, 'x') + "😀";
             File.WriteAllText(Path.Combine(root, "message"), message + "extra");
             const string author = "Test \"\\ 東京😀";
             Git("commit --cleanup=verbatim -F message", author);
@@ -312,7 +382,7 @@ namespace Duckpanel.Unity.Tests
             var commit = (Map)((List<object>)json["commits"]).Single();
             Assert.AreEqual(author, ((Map)commit["author"])["name"]);
             Assert.AreEqual(message, commit["message"]);
-            Assert.AreEqual(file.Normalize(), ((string)((List<object>)commit["files"]).Single()).Normalize());
+            CollectionAssert.AreEquivalent(files, (List<object>)commit["files"]);
         }
 
         void Plain(int count)
@@ -338,11 +408,13 @@ namespace Duckpanel.Unity.Tests
         [TestCase("01", "429", "HTTP 429")]
         [TestCase("01", "500", "HTTP 500")]
         [TestCase("01", "timeout", "no answer")]
+        [TestCase("01", "record", "git")]
         [TestCase("01", "git", "git")]
         [TestCase("01", "large", "too large")]
         public void Fallback(string get, string put, string reason)
         {
             Init();
+            if (put == "record") Git("commit --allow-empty -m broken\u001emessage");
             if (put == "git") Git("commit --allow-empty -m broken\x1fmessage");
             if (put == "large")
             {
@@ -359,7 +431,7 @@ namespace Duckpanel.Unity.Tests
             if (get == "oversize") get = "{\"commits\":[]}" + new string(' ', 65536);
             Replay(get, put);
             Assert.AreEqual("GET", requests.First().method);
-            bool attempted = get == "01" && put != "git" && put != "large";
+            bool attempted = get == "01" && put != "git" && put != "record" && put != "large";
             Plain(attempted ? 3 : 2);
             if (attempted) Assert.AreEqual("gzip", requests[1].encoding);
             Assert.AreEqual(2, logs.Count);

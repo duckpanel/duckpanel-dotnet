@@ -223,9 +223,10 @@ namespace Duckpanel.Unity.Editor
             var depth = RunGit("rev-parse", "--is-shallow-repository");
             if (depth.code != 0) throw new InvalidDataException();
             bool shallow = depth.text.Trim() == "true";
-            var log = RunGit("log", "-n", basis == null && !shallow ? "1" : "1000",
-                basis == null ? "HEAD" : basis + "..HEAD", "--name-only", "-z",
-                "--format=%x1e%H%x1f%an%x1f%ae%x1f%aI%x1f%B%x1f");
+            var log = RunGit("-c", "log.showSignature=false", "-c", "i18n.logOutputEncoding=UTF-8",
+                "log", "-n", basis == null && !shallow ? "1" : "1000", "--name-only", "-z",
+                "--format=%x1e%H%x1f%an%x1f%ae%x1f%aI%x1f%B%x1f",
+                basis == null ? "HEAD" : basis + "..HEAD", "--");
             if (log.code != 0) throw new InvalidDataException();
             if (log.text.Length == 0) return null;
             if (log.text[0] != '\x1e') throw new InvalidDataException();
