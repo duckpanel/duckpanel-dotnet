@@ -362,6 +362,21 @@ namespace Duckpanel.Unity.Tests
             }
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void TrimsTrailingCrLfAfterCut(bool atLimit)
+        {
+            Init();
+            const string text = "first\r\nsecond";
+            var expected = atLimit ? text.PadRight(3996, 'x') : text;
+            var message = expected + "\r\n\r\n" + (atLimit ? "extra" : "");
+            File.WriteAllText(Path.Combine(root, "message"), message);
+            Git("commit --allow-empty --cleanup=verbatim -F message");
+            Replay("01", "02");
+            var commit = (Map)((List<object>)requests[1].json["commits"]).Single();
+            Assert.AreEqual(expected, commit["message"]);
+        }
+
         [Test]
         public void TextRoundTrip()
         {
