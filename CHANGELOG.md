@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Unity release registration now includes commits since the last registered
+  release on the branch. Set `DUCKPANEL_UPLOAD_COMMITS=false` to opt out.
+
 - After a non-development player build, the Unity Editor now registers the
   release and any known commit if `DUCKPANEL_UPLOAD_TOKEN` is set.
   `DUCKPANEL_RELEASE` overrides the registered name.

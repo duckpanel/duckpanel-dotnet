@@ -146,8 +146,16 @@ Automation, set it as a secret environment variable for the build job.
 Never commit it. Without a token, the Editor skips registration and writes
 one line to the build log. For self-hosting, set `DUCKPANEL_URL` as for
 symbol upload. `DUCKPANEL_UPLOAD_SYMBOLS=false` turns off only symbol upload.
-The Editor makes one registration request with a 10-second timeout.
-A failure logs one warning and the build continues.
+If the commit upload fails, the Editor logs a warning and tries plain
+registration with a 10-second timeout.
+
+With an upload token and a project tracked by Git, the Editor also sends
+commits since the last registered release on the branch. It sends commit
+IDs, author names and email addresses, times, messages (up to 4,000
+characters) and changed file names. It never sends file contents or diffs.
+The server keeps only a hash of each email address. Set
+`DUCKPANEL_UPLOAD_COMMITS=false` to skip the list. A commit upload failure
+never fails the build.
 
 The Editor registers the name in `DUCKPANEL_RELEASE` if set in the build
 environment. Otherwise it uses `<Version> (<build number>)` on Android,
