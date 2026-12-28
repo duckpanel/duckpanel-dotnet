@@ -264,7 +264,11 @@ namespace Duckpanel.Unity.Tests
             server.Close();
             worker.GetAwaiter().GetResult();
             Assert.AreEqual(("duckpanel: release 1 registered", false), logs.Last());
-            foreach (var log in logs) StringAssert.DoesNotContain("test@example.invalid", log.line);
+            foreach (var log in logs)
+            {
+                StringAssert.DoesNotContain(Token, log.line);
+                StringAssert.DoesNotContain("test@example.invalid", log.line);
+            }
             foreach (var r in requests) Assert.IsTrue(r.auth == "Bearer " + Token);
         }
 

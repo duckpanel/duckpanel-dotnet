@@ -245,14 +245,13 @@ namespace Duckpanel.Unity.Editor
                 int end = 0;
                 for (int n = 0; n < 4000 && end < message.Length; n++)
                     end += char.IsSurrogatePair(message, end) ? 2 : 1;
-                string Quote(string value) => ReleaseRegister.Quote(value);
-                json.Append("{\"id\":").Append(Quote(parts[0]))
-                    .Append(",\"author\":{\"name\":").Append(Quote(parts[1]))
-                    .Append(",\"email\":").Append(Quote(parts[2]))
-                    .Append("},\"time\":").Append(Quote(parts[3]))
-                    .Append(",\"message\":").Append(Quote(message.Substring(0, end).TrimEnd('\r', '\n')))
+                json.Append("{\"id\":").Append(ReleaseRegister.Quote(parts[0]))
+                    .Append(",\"author\":{\"name\":").Append(ReleaseRegister.Quote(parts[1]))
+                    .Append(",\"email\":").Append(ReleaseRegister.Quote(parts[2]))
+                    .Append("},\"time\":").Append(ReleaseRegister.Quote(parts[3]))
+                    .Append(",\"message\":").Append(ReleaseRegister.Quote(message.Substring(0, end).TrimEnd('\r', '\n')))
                     .Append(",\"files\":[").Append(string.Join(",", parts[5].Split('\0')
-                        .Select(file => file.Trim('\r', '\n')).Where(file => file.Length > 0).Select(Quote)))
+                        .Select(file => file.Trim('\r', '\n')).Where(file => file.Length > 0).Select(ReleaseRegister.Quote)))
                     .Append("]}");
             }
             return json.Append("]}").ToString();
