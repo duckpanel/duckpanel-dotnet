@@ -1,6 +1,8 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
+using System.Threading;
 using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -255,9 +257,79 @@ namespace Duckpanel.Unity.Editor
             return json.Append("]}").ToString();
         }
 
+        static string[] Known(string body)
+        {
+            const string item = @"""(?<id>(?>[^""\\\x00-\x1f]|\\(?:[""\\/bfnrt]|u[0-9a-fA-F]{4}))*)""";
+            var match = Regex.Match(body, @"\A\s*\{\s*""commits""\s*:\s*\[\s*(?:" + item +
+                @"(?:\s*,\s*" + item + @")*)?\s*\]\s*\}\s*\z", RegexOptions.None, TimeSpan.FromMilliseconds(250));
+            if (!match.Success) throw new InvalidDataException();
+            return match.Groups["id"].Captures.Cast<Capture>().Take(20)
+                .Select(c => Regex.Replace(c.Value, @"\\u([a-fA-F0-9]{4})",
+                    m => ((char)Convert.ToInt32(m.Groups[1].Value, 16)).ToString()))
+                .Where(id => Regex.IsMatch(id, @"\A[a-fA-F0-9]{7,64}\z")).ToArray();
+        }
+
+        static bool Upload(HttpClient client, string address, string branch, string project,
+            HttpRequestMessage plain, int lookupMs, int uploadMs, out string failure)
+        {
+            failure = "no answer";
+            try
+            {
+                var url = address + "/v1/release-commits";
+                if (!string.IsNullOrEmpty(branch)) url += "?branch=" + Uri.EscapeDataString(branch);
+                using var get = new HttpRequestMessage(HttpMethod.Get, url);
+                get.Headers.Authorization = plain.Headers.Authorization;
+                var timer = Stopwatch.StartNew();
+                using var lookup = new CancellationTokenSource(lookupMs);
+                using var answer = client.SendAsync(get, HttpCompletionOption.ResponseHeadersRead, lookup.Token)
+                    .GetAwaiter().GetResult();
+                if ((int)answer.StatusCode != 200)
+                {
+                    failure = "HTTP " + (int)answer.StatusCode;
+                    return false;
+                }
+                answer.Content.LoadIntoBufferAsync(65536).Wait(lookup.Token);
+                var ids = Known(answer.Content.ReadAsStringAsync().GetAwaiter().GetResult());
+                lookup.Token.ThrowIfCancellationRequested();
+                failure = "git";
+                var body = History(project, ids, timer, lookupMs, plain.Content.ReadAsStringAsync().Result);
+                if (body == null)
+                {
+                    failure = null;
+                    return false;
+                }
+
+                failure = "no answer";
+                using var buffer = new MemoryStream();
+                using (var gzip = new GZipStream(buffer, CompressionMode.Compress, true))
+                {
+                    var bytes = Encoding.UTF8.GetBytes(body);
+                    gzip.Write(bytes, 0, bytes.Length);
+                }
+                if (buffer.Length > 262144)
+                {
+                    failure = "too large";
+                    return false;
+                }
+                using var put = new HttpRequestMessage(HttpMethod.Put, plain.RequestUri);
+                put.Headers.Authorization = plain.Headers.Authorization;
+                put.Content = new ByteArrayContent(buffer.ToArray());
+                put.Content.Headers.ContentType = plain.Content.Headers.ContentType;
+                put.Content.Headers.ContentEncoding.Add("gzip");
+                using var upload = new CancellationTokenSource(uploadMs);
+                using var response = client.SendAsync(put, HttpCompletionOption.ResponseHeadersRead, upload.Token)
+                    .GetAwaiter().GetResult();
+                int status = (int)response.StatusCode;
+                if (status == 200 || status == 201) return true;
+                failure = "HTTP " + status;
+            }
+            catch (Exception) { }
+            return false;
+        }
+
         internal static void Run(BuildTarget target, bool development, string version, Func<int> android,
             Func<string> ios, Func<string> tvos, Func<string> macos, string project, Func<string, string> env,
-            Action<string, bool> logger, int timeoutMs = 10000)
+            Action<string, bool> logger, int timeoutMs = 10000, int lookupMs = 5000, int uploadMs = 5000)
         {
             if (development) return;
             string token = null, name = null;
@@ -298,14 +370,25 @@ namespace Duckpanel.Unity.Editor
                 var timer = Stopwatch.StartNew();
                 string Lookup(string args) => Git(project, args, timer);
                 bool tracked = Lookup("rev-parse HEAD:./") != null;
+                var head = tracked ? Lookup("rev-parse HEAD") : null;
                 var fields = ReleaseRegister.Sources(default, tracked, tracked
-                    ? (Lookup("rev-parse HEAD"), Lookup("branch --show-current"),
+                    ? (head, Lookup("branch --show-current"),
                         Lookup("remote get-url origin")) : default, env);
                 using var request = ReleaseRegister.Request(address, name, token, ReleaseRegister.Body(fields, null));
                 using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
                 {
                     Timeout = TimeSpan.FromMilliseconds(timeoutMs)
                 };
+                if (tracked && head != null && head == fields.commit &&
+                    !string.Equals(env("DUCKPANEL_UPLOAD_COMMITS"), "false", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (Upload(client, address, fields.branch, project, request, lookupMs, uploadMs, out var failure))
+                    {
+                        Log($"release {name} registered");
+                        return;
+                    }
+                    if (failure != null) Log($"commit list not sent ({failure})", warning: true);
+                }
                 using var response = client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead)
                     .GetAwaiter().GetResult();
                 if (response.IsSuccessStatusCode) Log($"release {name} registered");

@@ -129,7 +129,7 @@ namespace Duckpanel.Unity.Tests
         public void DefaultTimeout() =>
             Assert.AreEqual(10000, typeof(ReleaseBuild).GetMethod("Run",
                 System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)
-                .GetParameters().Last().DefaultValue);
+                .GetParameters().Single(p => p.Name == "timeoutMs").DefaultValue);
 
         [TestCase(true, "1")]
         [TestCase(false, "")]
@@ -179,7 +179,7 @@ namespace Duckpanel.Unity.Tests
             Assert.IsTrue(logs.Single().warning);
         }
 
-        string Git(string args)
+        string Git(string args, string author = "Test")
         {
             var start = new ProcessStartInfo("git", args)
             {
@@ -189,7 +189,7 @@ namespace Duckpanel.Unity.Tests
             start.Environment.Remove("GIT_WORK_TREE");
             foreach (var role in new[] { "AUTHOR", "COMMITTER" })
             {
-                start.Environment["GIT_" + role + "_NAME"] = "Test";
+                start.Environment["GIT_" + role + "_NAME"] = author;
                 start.Environment["GIT_" + role + "_EMAIL"] = "test@example.invalid";
                 start.Environment["GIT_" + role + "_DATE"] = "2026-12-28T10:02:11+01:00";
             }
@@ -206,6 +206,221 @@ namespace Duckpanel.Unity.Tests
             Git("init -b game/test");
             Git("commit --allow-empty -m base");
             return Git("rev-parse HEAD");
+        }
+
+        readonly List<(string method, string path, string auth, string encoding, Map json)> requests =
+            new List<(string, string, string, string, Map)>();
+
+        void Replay(string get, string put)
+        {
+            var fixtures = Path.GetFullPath(Path.Combine(UnityEngine.Application.dataPath,
+                "../../../test/fixtures/release-commits"));
+            requests.Clear();
+            using var server = new HttpListener();
+            server.Prefixes.Add(url + "/");
+            server.Start();
+            closing = false;
+            var worker = Task.Run(() =>
+            {
+                while (!closing)
+                {
+                    HttpListenerContext context;
+                    try { context = server.GetContext(); }
+                    catch (Exception) when (closing) { return; }
+                    var request = context.Request;
+                    var encoding = request.Headers["Content-Encoding"];
+                    bool gzip = encoding == "gzip";
+                    bool lookup = request.HttpMethod == "GET";
+                    using var input = gzip ? (Stream)new System.IO.Compression.GZipStream(request.InputStream,
+                        System.IO.Compression.CompressionMode.Decompress) : request.InputStream;
+                    var json = lookup ? null : (Map)Json.Read(new StreamReader(input).ReadToEnd());
+                    requests.Add((request.HttpMethod, request.RawUrl, request.Headers["Authorization"], encoding, json));
+                    var answer = lookup ? get : gzip ? put : "02";
+                    if (answer == "timeout") continue;
+                    using var response = context.Response;
+                    string data = "";
+                    if (answer.StartsWith("{"))
+                    {
+                        response.StatusCode = 200;
+                        data = answer;
+                    }
+                    else if (answer.Length == 3) response.StatusCode = int.Parse(answer);
+                    else
+                    {
+                        var lines = File.ReadAllLines(Directory.GetFiles(fixtures, answer + "-*.answer.json").Single());
+                        response.StatusCode = int.Parse(lines[0].Split(' ')[1]);
+                        data = string.Join("\n", lines.Skip(1));
+                    }
+                    var bytes = System.Text.Encoding.UTF8.GetBytes(data);
+                    response.ContentLength64 = bytes.Length;
+                    response.OutputStream.Write(bytes, 0, bytes.Length);
+                }
+            });
+            ReleaseBuild.Run(BuildTarget.StandaloneWindows64, false, "1", null, null, null, null,
+                project, key => env.TryGetValue(key, out var value) ? value : null,
+                (line, warning) => logs.Add((line, warning)), 10000,
+                get == "timeout" ? 250 : 5000, put == "timeout" ? 250 : 5000);
+            closing = true;
+            server.Close();
+            worker.GetAwaiter().GetResult();
+            Assert.AreEqual(("duckpanel: release 1 registered", false), logs.Last());
+            foreach (var log in logs) StringAssert.DoesNotContain("test@example.invalid", log.line);
+            foreach (var r in requests) Assert.IsTrue(r.auth == "Bearer " + Token);
+        }
+
+        [TestCase("02"), TestCase("05"), TestCase("07"), TestCase("08"), TestCase("09"), TestCase("14")]
+        public void Upload(string answer)
+        {
+            var id = Init();
+            Replay("01", answer);
+            Assert.AreEqual(2, requests.Count);
+            Assert.AreEqual("GET", requests[0].method);
+            Assert.AreEqual("/v1/release-commits?branch=game%2Ftest", requests[0].path);
+            Assert.AreEqual("PUT", requests[1].method);
+            Assert.AreEqual("/v1/releases/1", requests[1].path);
+            Assert.AreEqual("gzip", requests[1].encoding);
+            var json = requests[1].json;
+            Assert.AreEqual(id, json["commit"]);
+            Assert.AreEqual(true, json["commits_partial"]);
+            var commit = (Map)((List<object>)json["commits"]).Single();
+            Assert.AreEqual(id, commit["id"]);
+            Assert.AreEqual("Test", ((Map)commit["author"])["name"]);
+            Assert.IsTrue((string)((Map)commit["author"])["email"] == "test@example.invalid");
+            Assert.AreEqual("2026-12-28T10:02:11+01:00", commit["time"]);
+            Assert.AreEqual("base", commit["message"]);
+            Assert.IsEmpty((List<object>)commit["files"]);
+            Assert.AreEqual(1, logs.Count);
+        }
+
+        [Test]
+        public void TextRoundTrip()
+        {
+            var id = Init();
+            Git("checkout --detach");
+            env["GITHUB_HEAD_REF"] = new string(Enumerable.Range(1, 31).Select(i => (char)i).ToArray());
+            const string file = "東京\"\\\t😀.txt";
+            File.WriteAllText(Path.Combine(root, file), "text");
+            Git("add .");
+            var message = "\"\\\n\t😀".PadRight(4000, 'x') + "😀";
+            File.WriteAllText(Path.Combine(root, "message"), message + "extra");
+            const string author = "Test \"\\ 東京😀";
+            Git("commit --cleanup=verbatim -F message", author);
+            Replay("{\"commits\":[\"bad\",\"" + id + "\"]}", "02");
+            var json = requests[1].json;
+            Assert.AreEqual(env["GITHUB_HEAD_REF"], json["branch"]);
+            Assert.AreEqual(false, json["commits_partial"]);
+            var commit = (Map)((List<object>)json["commits"]).Single();
+            Assert.AreEqual(author, ((Map)commit["author"])["name"]);
+            Assert.AreEqual(message, commit["message"]);
+            Assert.AreEqual(file.Normalize(), ((string)((List<object>)commit["files"]).Single()).Normalize());
+        }
+
+        void Plain(int count)
+        {
+            Assert.AreEqual(count, requests.Count);
+            var plain = requests.Last();
+            Assert.AreEqual("PUT", plain.method);
+            Assert.IsNull(plain.encoding);
+            Assert.IsFalse(plain.json.ContainsKey("commits"));
+            Assert.IsFalse(plain.json.ContainsKey("commits_partial"));
+        }
+
+        [TestCase("10", "02", "HTTP 401")]
+        [TestCase("11", "02", "HTTP 429")]
+        [TestCase("500", "02", "HTTP 500")]
+        [TestCase("timeout", "02", "no answer")]
+        [TestCase("{}", "02", "no answer")]
+        [TestCase("{\"commits\":[42]}", "02", "no answer")]
+        [TestCase("oversize", "02", "no answer")]
+        [TestCase("01", "13", "HTTP 400")]
+        [TestCase("01", "12", "HTTP 413")]
+        [TestCase("01", "15", "HTTP 415")]
+        [TestCase("01", "429", "HTTP 429")]
+        [TestCase("01", "500", "HTTP 500")]
+        [TestCase("01", "timeout", "no answer")]
+        [TestCase("01", "git", "git")]
+        [TestCase("01", "large", "too large")]
+        public void Fallback(string get, string put, string reason)
+        {
+            Init();
+            if (put == "git") Git("commit --allow-empty -m broken\x1fmessage");
+            if (put == "large")
+            {
+                var random = new System.Random(42);
+                var bytes = new byte[90];
+                for (int i = 0; i < 3400; i++)
+                {
+                    random.NextBytes(bytes);
+                    File.WriteAllText(Path.Combine(root, Convert.ToBase64String(bytes).Replace('/', '_')), "");
+                }
+                Git("add .");
+                Git("commit -m large");
+            }
+            if (get == "oversize") get = "{\"commits\":[]}" + new string(' ', 65536);
+            Replay(get, put);
+            Assert.AreEqual("GET", requests.First().method);
+            bool attempted = get == "01" && put != "git" && put != "large";
+            Plain(attempted ? 3 : 2);
+            if (attempted) Assert.AreEqual("gzip", requests[1].encoding);
+            Assert.AreEqual(2, logs.Count);
+            Assert.AreEqual(("duckpanel: commit list not sent (" + reason + ")", true), logs.First());
+        }
+
+        [Test]
+        public void FirstTwentyOnly()
+        {
+            var id = Init();
+            var ids = string.Concat(Enumerable.Repeat("\"invalid\",", 20));
+            Replay("{\"commits\":[" + ids + "\"" + id + "\"]}", "02");
+            Assert.AreEqual(true, requests[1].json["commits_partial"]);
+        }
+
+        [Test]
+        public void NoGetForCiCommitWithoutHead()
+        {
+            var git = Path.Combine(root, "git");
+            File.WriteAllText(git, "#!/bin/sh\nif [ \"$2\" = HEAD:./ ]; then echo tracked; else exit 1; fi\n");
+            using var chmod = Process.Start("/bin/chmod", $"+x \"{git}\"");
+            chmod.WaitForExit();
+            env["GITHUB_SHA"] = new string('a', 40);
+            var original = Environment.GetEnvironmentVariable("PATH");
+            try
+            {
+                Environment.SetEnvironmentVariable("PATH", root);
+                Replay("01", "02");
+                Plain(1);
+                Assert.AreEqual(env["GITHUB_SHA"], requests.Single().json["commit"]);
+                Assert.AreEqual(1, logs.Count);
+            }
+            finally { Environment.SetEnvironmentVariable("PATH", original); }
+        }
+
+        [Test]
+        public void AlreadyRegistered()
+        {
+            var id = Init();
+            Git("checkout --detach");
+            Replay("{\"commits\":[\"" + id + "\"]}", "02");
+            Plain(2);
+            Assert.AreEqual("/v1/release-commits", requests.First().path);
+            Assert.AreEqual(1, logs.Count);
+        }
+
+        [TestCase("missing"), TestCase("outside"), TestCase("untracked"), TestCase("disabled")]
+        public void NoGet(string mode)
+        {
+            if (mode != "outside") Init();
+            if (mode == "untracked") project = Directory.CreateDirectory(Path.Combine(root, "sub")).FullName;
+            if (mode == "disabled") env["DUCKPANEL_UPLOAD_COMMITS"] = "FaLsE";
+            var original = Environment.GetEnvironmentVariable("PATH");
+            try
+            {
+                if (mode == "missing") Environment.SetEnvironmentVariable("PATH", root);
+                Replay("01", "02");
+                Plain(1);
+                Assert.AreEqual(1, logs.Count);
+            }
+            finally { Environment.SetEnvironmentVariable("PATH", original); }
         }
 
         [Test]
@@ -275,6 +490,7 @@ namespace Duckpanel.Unity.Tests
                 Git("add -f .");
                 Git("-c commit.gpgsign=false commit -m test");
             }
+            env["DUCKPANEL_UPLOAD_COMMITS"] = "false";
             env["GITHUB_SHA"] = new string('a', 40);
             env["GITHUB_HEAD_REF"] = "ci";
             env["GITHUB_SERVER_URL"] = "https://github.com";
