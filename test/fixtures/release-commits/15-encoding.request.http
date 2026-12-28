@@ -1,0 +1,6 @@
+PUT /v1/releases/unsupported HTTP/1.1
+Authorization: Bearer dp_up_EXAMPLE
+Content-Type: application/json
+Content-Encoding: br
+
+{}

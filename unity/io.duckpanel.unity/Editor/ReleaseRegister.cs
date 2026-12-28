@@ -86,6 +86,19 @@ namespace Duckpanel.Unity.Editor
             return (commit, branch, Repository(remote));
         }
 
+        internal static string Quote(string value)
+        {
+            var json = new StringBuilder().Append('"');
+            foreach (char c in value)
+            {
+                if (c == '"' || c == '\\' || c < ' ' || char.IsSurrogate(c))
+                    json.Append("\\u").Append(((int)c).ToString("X4"));
+                else json.Append(c);
+            }
+            json.Append('"');
+            return json.ToString();
+        }
+
         internal static string Body((string commit, string branch, string repository) fields, string updateId)
         {
             var json = new StringBuilder("{");
@@ -93,14 +106,7 @@ namespace Duckpanel.Unity.Editor
             {
                 if (!Fits(value, 500)) return;
                 if (json.Length > 1) json.Append(',');
-                json.Append('"').Append(key).Append("\":\"");
-                foreach (char c in value)
-                {
-                    if (c == '"' || c == '\\' || c < ' ' || char.IsSurrogate(c))
-                        json.Append("\\u").Append(((int)c).ToString("X4"));
-                    else json.Append(c);
-                }
-                json.Append('"');
+                json.Append('"').Append(key).Append("\":").Append(Quote(value));
             }
             Add("commit", fields.commit);
             Add("branch", fields.branch);
@@ -174,6 +180,79 @@ namespace Duckpanel.Unity.Editor
             {
                 return null;
             }
+        }
+
+        internal static string History(string folder, string[] ids, Stopwatch timer, int limit, string body)
+        {
+            int Remaining() => (int)Math.Max(0, limit - timer.ElapsedMilliseconds);
+            (int code, string text) RunGit(params string[] args)
+            {
+                if (Remaining() == 0) throw new TimeoutException();
+                var start = new ProcessStartInfo("git")
+                {
+                    WorkingDirectory = folder, UseShellExecute = false, CreateNoWindow = true,
+                    RedirectStandardOutput = true, RedirectStandardError = true
+                };
+                foreach (var arg in args) start.ArgumentList.Add(arg);
+                start.Environment.Remove("GIT_DIR");
+                start.Environment.Remove("GIT_WORK_TREE");
+                start.Environment["GIT_TERMINAL_PROMPT"] = "0";
+                start.Environment["GIT_OPTIONAL_LOCKS"] = "0";
+                using var process = Process.Start(start);
+                using var bytes = new MemoryStream();
+                var output = process.StandardOutput.BaseStream.CopyToAsync(bytes);
+                process.BeginErrorReadLine();
+                if (!process.WaitForExit(Remaining()))
+                {
+                    process.Kill();
+                    throw new TimeoutException();
+                }
+                if (!output.Wait(Remaining())) throw new TimeoutException();
+                return (process.ExitCode, Encoding.UTF8.GetString(bytes.GetBuffer(), 0, (int)bytes.Length));
+            }
+
+            string basis = null;
+            foreach (var id in ids)
+            {
+                int code = RunGit("merge-base", "--is-ancestor", id, "HEAD").code;
+                if (code == 0) { basis = id; break; }
+                if (code != 1 && code != 128) throw new InvalidDataException();
+            }
+            var depth = RunGit("rev-parse", "--is-shallow-repository");
+            if (depth.code != 0) throw new InvalidDataException();
+            bool shallow = depth.text.Trim() == "true";
+            var log = RunGit("log", "-n", basis == null && !shallow ? "1" : "1000",
+                basis == null ? "HEAD" : basis + "..HEAD", "--name-only", "-z",
+                "--format=%x1e%H%x1f%an%x1f%ae%x1f%aI%x1f%B%x1f");
+            if (log.code != 0) throw new InvalidDataException();
+            if (log.text.Length == 0) return null;
+            if (log.text[0] != '\x1e') throw new InvalidDataException();
+            var json = new StringBuilder(body.Substring(0, body.Length - 1));
+            if (json.Length > 1) json.Append(',');
+            json.Append("\"commits_partial\":").Append(shallow || basis == null ? "true" : "false")
+                .Append(",\"commits\":[");
+            bool first = true;
+            foreach (var record in log.text.Substring(1).Split('\x1e'))
+            {
+                var parts = record.Split('\x1f');
+                if (parts.Length != 6) throw new InvalidDataException();
+                if (!first) json.Append(',');
+                first = false;
+                var message = parts[4];
+                int end = 0;
+                for (int n = 0; n < 4000 && end < message.Length; n++)
+                    end += char.IsSurrogatePair(message, end) ? 2 : 1;
+                string Quote(string value) => ReleaseRegister.Quote(value);
+                json.Append("{\"id\":").Append(Quote(parts[0]))
+                    .Append(",\"author\":{\"name\":").Append(Quote(parts[1]))
+                    .Append(",\"email\":").Append(Quote(parts[2]))
+                    .Append("},\"time\":").Append(Quote(parts[3]))
+                    .Append(",\"message\":").Append(Quote(message.Substring(0, end).TrimEnd('\r', '\n')))
+                    .Append(",\"files\":[").Append(string.Join(",", parts[5].Split('\0')
+                        .Select(file => file.Trim('\r', '\n')).Where(file => file.Length > 0).Select(Quote)))
+                    .Append("]}");
+            }
+            return json.Append("]}").ToString();
         }
 
         internal static void Run(BuildTarget target, bool development, string version, Func<int> android,

@@ -14,7 +14,7 @@ using Map = System.Collections.Generic.Dictionary<string, object>;
 
 namespace Duckpanel.Unity.Tests
 {
-    public class ReleaseBuildTests
+    public class ReleaseRegisterCommitTests
     {
         const string Token = "fixture-secret";
         string root, project, url, body, method, path, auth, contentType;
@@ -187,11 +187,50 @@ namespace Duckpanel.Unity.Tests
             };
             start.Environment.Remove("GIT_DIR");
             start.Environment.Remove("GIT_WORK_TREE");
+            foreach (var role in new[] { "AUTHOR", "COMMITTER" })
+            {
+                start.Environment["GIT_" + role + "_NAME"] = "Test";
+                start.Environment["GIT_" + role + "_EMAIL"] = "test@example.invalid";
+                start.Environment["GIT_" + role + "_DATE"] = "2026-12-28T10:02:11+01:00";
+            }
+            start.Environment["GIT_CONFIG_GLOBAL"] = "/dev/null";
             using var process = Process.Start(start);
             var result = process.StandardOutput.ReadToEnd().Trim();
             process.WaitForExit();
             Assert.Zero(process.ExitCode, args);
             return result;
+        }
+
+        string Init()
+        {
+            Git("init -b game/test");
+            Git("commit --allow-empty -m base");
+            return Git("rev-parse HEAD");
+        }
+
+        [Test]
+        public void History()
+        {
+            var first = Init();
+            Git("checkout -b side");
+            Git("commit --allow-empty -m side");
+            var side = Git("rev-parse HEAD");
+            Git("checkout game/test");
+            Git("commit --allow-empty -m next");
+            var next = Git("rev-parse HEAD");
+            Map Read(params string[] ids) => (Map)Json.Read(ReleaseBuild.History(project, ids,
+                Stopwatch.StartNew(), 5000, "{\"commit\":\"test\"}"));
+            var linear = Read(side, first);
+            Assert.AreEqual(false, linear["commits_partial"]);
+            Assert.AreEqual(next, ((Map)((List<object>)linear["commits"]).Single())["id"]);
+            Assert.IsNull(ReleaseBuild.History(project, new[] { next }, Stopwatch.StartNew(), 5000, "{}"));
+            Git("merge --no-ff side -m merge");
+            Assert.AreEqual(3, ((List<object>)Read(first)["commits"]).Count);
+            Assert.AreEqual(true, Read()["commits_partial"]);
+            Assert.AreEqual(1, ((List<object>)Read()["commits"]).Count);
+            Git("clone --depth 1 file://" + root + " clone");
+            project = Path.Combine(root, "clone");
+            Assert.AreEqual(true, Read(first)["commits_partial"]);
         }
 
         [Test]

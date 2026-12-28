@@ -1,0 +1,23 @@
+PUT /v1/releases/beta HTTP/1.1
+Authorization: Bearer dp_up_EXAMPLE
+Content-Type: application/json
+
+{
+  "commit": "abc1234000000000000000000000000000000000",
+  "branch": "main",
+  "commits": [
+    {
+      "id": "abc1234000000000000000000000000000000000",
+      "author": {
+        "name": "Sara Lind",
+        "email": "sara@example.invalid"
+      },
+      "time": "2026-12-28T10:02:11Z",
+      "message": "Round total",
+      "files": [
+        "src/cart/total.ts"
+      ]
+    }
+  ],
+  "commits_partial": true
+}

@@ -1,0 +1,20 @@
+PUT /v1/releases/broken HTTP/1.1
+Authorization: Bearer dp_up_EXAMPLE
+Content-Type: application/json
+
+{
+  "commits": [
+    {
+      "id": "oops",
+      "author": {
+        "name": "Sara Lind",
+        "email": "sara@example.invalid"
+      },
+      "time": "2026-12-28T10:02:11Z",
+      "message": "Round total",
+      "files": [
+        "src/cart/total.ts"
+      ]
+    }
+  ]
+}

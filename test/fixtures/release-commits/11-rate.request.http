@@ -1,0 +1,2 @@
+GET /v1/release-commits?branch=main HTTP/1.1
+Authorization: Bearer dp_up_EXAMPLE

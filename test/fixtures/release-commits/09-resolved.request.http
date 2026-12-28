@@ -1,0 +1,34 @@
+PUT /v1/releases/1.4.1 HTTP/1.1
+Authorization: Bearer dp_up_EXAMPLE
+Content-Type: application/json
+
+{
+  "commit": "9f2c1e0000000000000000000000000000000000",
+  "branch": "main",
+  "commits": [
+    {
+      "id": "9f2c1e0000000000000000000000000000000000",
+      "author": {
+        "name": "Sara Lind",
+        "email": "sara@example.invalid"
+      },
+      "time": "2026-12-28T10:02:11Z",
+      "message": "Fix total rounding\n\nFixes DP-1",
+      "files": [
+        "src/cart/total.ts"
+      ]
+    },
+    {
+      "id": "abc1234000000000000000000000000000000000",
+      "author": {
+        "name": "Sara Lind",
+        "email": "sara@example.invalid"
+      },
+      "time": "2026-12-28T10:02:11Z",
+      "message": "Round total",
+      "files": [
+        "src/cart/total.ts"
+      ]
+    }
+  ]
+}
