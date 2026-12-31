@@ -1,5 +1,7 @@
 # Duckpanel .NET core and Unity
 
+The official .NET and Unity SDK for [duckpanel](https://duckpanel.io), simple and affordable product analytics.
+
 ## Quick start
 
 Install the .NET Standard 2.1 core from NuGet.

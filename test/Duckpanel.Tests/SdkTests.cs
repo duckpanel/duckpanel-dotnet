@@ -8,7 +8,7 @@ public class SdkTests
     public void ReportsSdkIdentity()
     {
         Assert.Equal("dotnet", Sdk.Name);
-        Assert.Equal("0.1.0", Sdk.Version);
+        Assert.Equal("0.2.0", Sdk.Version);
 
         var path = Path.Combine(AppContext.BaseDirectory, "../../../../../unity/io.duckpanel.unity/package.json");
         using var package = JsonDocument.Parse(File.ReadAllText(path));

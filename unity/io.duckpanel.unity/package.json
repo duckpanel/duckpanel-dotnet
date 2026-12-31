@@ -1,7 +1,7 @@
 {
   "name": "io.duckpanel.unity",
   "displayName": "Duckpanel",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "unity": "2021.3",
   "description": "Duckpanel analytics and error reporting for Unity.",
   "license": "MIT",

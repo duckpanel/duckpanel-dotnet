@@ -2,6 +2,9 @@
 set -eu
 cd "$(dirname "$0")/.."
 
+DUCKPANEL_CONTRACT=${DUCKPANEL_CONTRACT:-$PWD/$(./scripts/contract.sh)}
+export DUCKPANEL_CONTRACT
+
 ./scripts/format-check.sh
 ./scripts/lint.sh
 ndk=${ANDROID_NDK_HOME:-$HOME/Library/Android/sdk/ndk/27.1.12297006}

@@ -2,17 +2,17 @@
   <PropertyGroup>
     <TargetFramework>netstandard2.1</TargetFramework>
     <PackageId>Duckpanel</PackageId>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <Description>Duckpanel analytics and error reporting for .NET and Unity.</Description>
     <Authors>duckpanel</Authors>
     <Copyright>duckpanel</Copyright>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageProjectUrl>https://github.com/duckpanel/duckpanel-dotnet</PackageProjectUrl>
-    <RepositoryUrl>$(PackageProjectUrl)</RepositoryUrl>
+    <PackageProjectUrl>https://duckpanel.io</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/duckpanel/duckpanel-dotnet</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageTags>duckpanel;analytics;error-reporting;unity</PackageTags>
-    <PackageReleaseNotes>$(PackageProjectUrl)/blob/main/CHANGELOG.md</PackageReleaseNotes>
+    <PackageReleaseNotes>$(RepositoryUrl)/blob/main/CHANGELOG.md</PackageReleaseNotes>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>

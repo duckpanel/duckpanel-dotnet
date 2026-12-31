@@ -29,7 +29,7 @@ namespace Duckpanel.Unity.Tests
         [Test]
         public void CoreAssemblyMatchesPackageVersion()
         {
-            Assert.AreEqual(new Version(0, 1, 0, 0), typeof(DuckpanelClient).Assembly.GetName().Version);
+            Assert.AreEqual(new Version(0, 2, 0, 0), typeof(DuckpanelClient).Assembly.GetName().Version);
         }
     }
 }

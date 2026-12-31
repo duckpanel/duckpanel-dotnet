@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-31)
+
+This release moves the .NET core and Unity package to contract 1.3. You can time your own operations, name the current screen, attach accounts to events with groups, and have every event carry its release and environment. Unity players get a default release, native crash and hang reports on more platforms, optional screenshots and logs, and release registration after a build. Errors that had no release now carry one, so release-based views may split from earlier builds. The details follow.
 
 - Unity release registration now includes commits since the last registered
   release on the branch. Set `DUCKPANEL_UPLOAD_COMMITS=false` to opt out.
